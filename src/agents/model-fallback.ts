@@ -181,6 +181,22 @@ type ModelFallbackResultClassifier<T> = (attempt: {
   total: number;
 }) => ModelFallbackResultClassification | Promise<ModelFallbackResultClassification>;
 
+type ModelFallbackBeforeAttemptResult = void | {
+  type: "stop";
+  reason?: FailoverReason | null;
+  error?: string;
+};
+
+type ModelFallbackBeforeAttemptHandler = (params: {
+  candidate: ModelCandidate;
+  attempt: number;
+  total: number;
+  previousAttempts: ReadonlyArray<FallbackAttempt>;
+  isPrimary: boolean;
+  requestedModelMatched: boolean;
+  fallbackConfigured: boolean;
+}) => ModelFallbackBeforeAttemptResult | Promise<ModelFallbackBeforeAttemptResult>;
+
 type ModelFallbackRunResult<T> = {
   result: T;
   provider: string;
@@ -850,6 +866,7 @@ export async function runWithModelFallback<T>(
     onError?: ModelFallbackErrorHandler;
     onFallbackStep?: ModelFallbackStepHandler;
     classifyResult?: ModelFallbackResultClassifier<T>;
+    beforeAttempt?: ModelFallbackBeforeAttemptHandler;
   } & ModelManifestNormalizationContext,
 ): Promise<ModelFallbackRunResult<T>> {
   const candidates = resolveFallbackCandidates({
@@ -1073,6 +1090,40 @@ export async function runWithModelFallback<T>(
           profileCount: profileIds.length,
         });
       }
+    }
+
+    const beforeAttemptResult = await params.beforeAttempt?.({
+      candidate,
+      attempt: i + 1,
+      total: candidates.length,
+      previousAttempts: attempts,
+      isPrimary,
+      requestedModelMatched: requestedModel,
+      fallbackConfigured: hasFallbackCandidates,
+    });
+    if (beforeAttemptResult?.type === "stop") {
+      logModelFallbackDecision({
+        decision: "stop_before_candidate",
+        runId: params.runId,
+        requestedProvider: params.provider,
+        requestedModel: params.model,
+        candidate,
+        attempt: i + 1,
+        total: candidates.length,
+        reason: beforeAttemptResult.reason ?? "timeout",
+        error:
+          beforeAttemptResult.error ??
+          `Stopped fallback before ${candidate.provider}/${candidate.model}.`,
+        nextCandidate: candidates[i + 1],
+        isPrimary,
+        requestedModelMatched: requestedModel,
+        fallbackConfigured: hasFallbackCandidates,
+        previousAttempts: attempts,
+      });
+      if (lastError !== undefined) {
+        throw lastError;
+      }
+      break;
     }
 
     const attemptRun = await runFallbackAttempt({
