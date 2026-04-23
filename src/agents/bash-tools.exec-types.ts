@@ -1,12 +1,22 @@
 import type { ExecApprovalDecision } from "../infra/exec-approvals.js";
-import type { ExecAsk, ExecHost, ExecSecurity, ExecTarget } from "../infra/exec-approvals.js";
+import type {
+  ExecAsk,
+  ExecHost,
+  ExecMode,
+  ExecSecurity,
+  ExecTarget,
+} from "../infra/exec-approvals.js";
+import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SafeBinProfileFixture } from "../infra/exec-safe-bin-policy.js";
+import type { ExecReviewerConfig } from "./exec-auto-reviewer.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import type { EmbeddedFullAccessBlockedReason } from "./pi-embedded-runner/types.js";
 
 export type ExecToolDefaults = {
   hasCronTool?: boolean;
   host?: ExecTarget;
+  mode?: ExecMode;
   security?: ExecSecurity;
   ask?: ExecAsk;
   trigger?: string;
@@ -17,6 +27,9 @@ export type ExecToolDefaults = {
   commandHighlighting?: boolean;
   safeBinTrustedDirs?: string[];
   safeBinProfiles?: Record<string, SafeBinProfileFixture>;
+  reviewer?: ExecReviewerConfig;
+  config?: OpenClawConfig;
+  autoReviewer?: ExecAutoReviewer;
   agentId?: string;
   backgroundMs?: number;
   timeoutSec?: number;

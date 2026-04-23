@@ -866,6 +866,52 @@ describe("runCodexAppServerAttempt", () => {
     );
   });
 
+  it("passes runtime config into Codex exec dynamic tool construction", async () => {
+    const sessionFile = path.join(tempDir, "session.jsonl");
+    const workspaceDir = path.join(tempDir, "workspace");
+    const params = createParams(sessionFile, workspaceDir);
+    const runtimeConfig = {
+      tools: {
+        exec: {
+          mode: "auto",
+          reviewer: {
+            timeoutMs: 1234,
+          },
+        },
+      },
+    } as EmbeddedRunAttemptParams["config"];
+    params.disableTools = false;
+    params.config = runtimeConfig;
+    params.execOverrides = { mode: "auto" };
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    const factoryOptions: unknown[] = [];
+    __testing.setOpenClawCodingToolsFactoryForTests((options) => {
+      factoryOptions.push(options);
+      return [];
+    });
+
+    await __testing.buildDynamicTools({
+      params,
+      resolvedWorkspace: workspaceDir,
+      effectiveWorkspace: workspaceDir,
+      sandboxSessionKey: params.sessionKey!,
+      sandbox: null as never,
+      runAbortController: new AbortController(),
+      sessionAgentId: "main",
+      pluginConfig: {},
+      onYieldDetected: () => undefined,
+    });
+
+    const toolOptions = factoryOptions[0] as {
+      config?: unknown;
+      exec?: { config?: unknown; mode?: unknown };
+    };
+    expect(factoryOptions).toHaveLength(1);
+    expect(toolOptions.config).toBe(runtimeConfig);
+    expect(toolOptions.exec?.config).toBe(runtimeConfig);
+    expect(toolOptions.exec?.mode).toBe("auto");
+  });
+
   it("keeps canonical OpenAI Codex runs on OpenAI dynamic tool policy", async () => {
     const sessionFile = path.join(tempDir, "session.jsonl");
     const workspaceDir = path.join(tempDir, "workspace");
