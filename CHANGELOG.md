@@ -25,6 +25,7 @@ Docs: https://docs.openclaw.ai
 - QA-Lab: add runtime tool fixture scenarios and coverage reporting for Codex-native workspace tools, OpenClaw dynamic tools, and optional plugin-backed tools. Fixes #80173. Thanks @100yenadmin.
 - QA-Lab: expose runtime tool fixture coverage through `openclaw qa coverage --tools`, with optional suite-summary evaluation for parity gate artifacts. Thanks @100yenadmin.
 - QA-Lab: add the personal-agent approval-denial scenario so the benchmark pack verifies denied local reads stop cleanly without tool progress or fixture leaks. (#83150) Thanks @iFiras-Max1.
+- MCP: allow SecretRef values in mcp.servers env and headers, with plaintext audit narrowed to credential-bearing keys and inactive transports skipped to avoid spurious resolution.
 
 ### Fixes
 
