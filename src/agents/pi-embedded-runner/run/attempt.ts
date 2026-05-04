@@ -4245,7 +4245,7 @@ export async function runEmbeddedAttempt(
             !compactionOccurredThisAttempt
           ) {
             const reconciledAssistant = reconcileAssistantTextsWithTranscript({
-              sessionManager,
+              sessionManager: activeSessionManager,
               mutableMessagesSnapshot: messagesSnapshot,
               prePromptMessageCount,
               assistantTexts,
