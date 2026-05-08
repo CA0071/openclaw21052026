@@ -34,7 +34,8 @@ export type MarkdownStyle =
   | "code"
   | "code_block"
   | "spoiler"
-  | "blockquote";
+  | "blockquote"
+  | "expandable_blockquote";
 
 export type MarkdownStyleSpan = {
   start: number;
@@ -871,7 +872,10 @@ function mergeStyleSpans(spans: MarkdownStyleSpan[]): MarkdownStyleSpan[] {
       prev.style === span.style &&
       // Blockquotes are container blocks. Adjacent blockquote spans should not merge or
       // consecutive blockquotes can "style bleed" across the paragraph boundary.
-      (span.start < prev.end || (span.start === prev.end && span.style !== "blockquote"))
+      (span.start < prev.end ||
+        (span.start === prev.end &&
+          span.style !== "blockquote" &&
+          span.style !== "expandable_blockquote"))
     ) {
       prev.end = Math.max(prev.end, span.end);
       continue;

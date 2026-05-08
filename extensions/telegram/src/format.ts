@@ -15,6 +15,12 @@ export type TelegramFormattedChunk = {
   text: string;
 };
 
+export type TelegramMarkdownOptions = {
+  tableMode?: MarkdownTableMode;
+  wrapFileRefs?: boolean;
+  expandFinalBlockquote?: boolean;
+};
+
 export function escapeTelegramHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -69,6 +75,7 @@ function renderTelegramHtml(ir: MarkdownIR): string {
       code: { open: "<code>", close: "</code>" },
       code_block: { open: "<pre><code>", close: "</code></pre>" },
       spoiler: { open: "<tg-spoiler>", close: "</tg-spoiler>" },
+      expandable_blockquote: { open: "<blockquote expandable>", close: "</blockquote>" },
       blockquote: { open: "<blockquote>", close: "</blockquote>" },
     },
     escapeText: escapeHtml,
@@ -94,6 +101,27 @@ function isTelegramListBoundaryLine(line: string): boolean {
 
 function isMarkdownIndentedCodeLine(line: string): boolean {
   return /^(?: {4}|\t)/.test(line);
+}
+
+function promoteFinalTelegramBlockquoteToExpandable(
+  ir: MarkdownIR,
+  options: TelegramMarkdownOptions,
+): MarkdownIR {
+  if (!options.expandFinalBlockquote || !ir.text) {
+    return ir;
+  }
+  let changed = false;
+  const styles = ir.styles.map((span) => {
+    if (span.style !== "blockquote") {
+      return span;
+    }
+    if (span.end !== ir.text.length) {
+      return span;
+    }
+    changed = true;
+    return { ...span, style: "expandable_blockquote" as const };
+  });
+  return changed ? { ...ir, styles } : ir;
 }
 
 function shouldPreserveTelegramListBoundarySpacing(previous: string, next: string): boolean {
@@ -128,17 +156,17 @@ function preserveTelegramListBoundarySpacing(markdown: string): string {
   return out.join("\n");
 }
 
-export function markdownToTelegramHtml(
-  markdown: string,
-  options: { tableMode?: MarkdownTableMode; wrapFileRefs?: boolean } = {},
-): string {
-  const ir = markdownToIR(preserveTelegramListBoundarySpacing(markdown ?? ""), {
-    linkify: true,
-    enableSpoilers: true,
-    headingStyle: "none",
-    blockquotePrefix: "",
-    tableMode: options.tableMode,
-  });
+export function markdownToTelegramHtml(markdown: string, options: TelegramMarkdownOptions = {}): string {
+  const ir = promoteFinalTelegramBlockquoteToExpandable(
+    markdownToIR(preserveTelegramListBoundarySpacing(markdown ?? ""), {
+      linkify: true,
+      enableSpoilers: true,
+      headingStyle: "none",
+      blockquotePrefix: "",
+      tableMode: options.tableMode,
+    }),
+    options,
+  );
   const html = renderTelegramHtml(ir);
   const telegramHtml = preserveSupportedTelegramHtmlTags(html);
   // Apply file reference wrapping if requested (for chunked rendering)
@@ -147,7 +175,6 @@ export function markdownToTelegramHtml(
   }
   return telegramHtml;
 }
-
 /**
  * Wraps standalone file references (with TLD extensions) in <code> tags.
  * This prevents Telegram from treating them as URLs and generating
@@ -511,14 +538,17 @@ export function wrapFileReferencesInHtml(html: string): string {
 
 export function renderTelegramHtmlText(
   text: string,
-  options: { textMode?: "markdown" | "html"; tableMode?: MarkdownTableMode } = {},
+  options: { textMode?: "markdown" | "html"; tableMode?: MarkdownTableMode; expandFinalBlockquote?: boolean } = {},
 ): string {
   const textMode = options.textMode ?? "markdown";
   if (textMode === "html") {
     return escapeUnsupportedTelegramHtml(text);
   }
   // markdownToTelegramHtml already wraps file references by default
-  return markdownToTelegramHtml(text, { tableMode: options.tableMode });
+  return markdownToTelegramHtml(text, {
+    tableMode: options.tableMode,
+    expandFinalBlockquote: options.expandFinalBlockquote,
+  });
 }
 
 type TelegramHtmlTag = {
@@ -754,18 +784,25 @@ function renderTelegramChunksWithinHtmlLimit(
 export function markdownToTelegramChunks(
   markdown: string,
   limit: number,
-  options: { tableMode?: MarkdownTableMode } = {},
+  options: TelegramMarkdownOptions = {},
 ): TelegramFormattedChunk[] {
-  const ir = markdownToIR(preserveTelegramListBoundarySpacing(markdown ?? ""), {
-    linkify: true,
-    enableSpoilers: true,
-    headingStyle: "none",
-    blockquotePrefix: "",
-    tableMode: options.tableMode,
-  });
+  const ir = promoteFinalTelegramBlockquoteToExpandable(
+    markdownToIR(preserveTelegramListBoundarySpacing(markdown ?? ""), {
+      linkify: true,
+      enableSpoilers: true,
+      headingStyle: "none",
+      blockquotePrefix: "",
+      tableMode: options.tableMode,
+    }),
+    options,
+  );
   return renderTelegramChunksWithinHtmlLimit(ir, limit);
 }
 
-export function markdownToTelegramHtmlChunks(markdown: string, limit: number): string[] {
-  return markdownToTelegramChunks(markdown, limit).map((chunk) => chunk.html);
+export function markdownToTelegramHtmlChunks(
+  markdown: string,
+  limit: number,
+  options: TelegramMarkdownOptions = {},
+): string[] {
+  return markdownToTelegramChunks(markdown, limit, options).map((chunk) => chunk.html);
 }
