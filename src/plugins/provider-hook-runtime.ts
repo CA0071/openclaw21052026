@@ -91,11 +91,11 @@ function resolveProviderHookFunctionIdentity(hook: unknown): string {
 }
 
 export function resolveProviderToolSchemaNormalizeCacheKey(
-  params: ProviderRuntimePluginLookupParams & {
+  params: ProviderRuntimePluginHandleParams & {
     context: ProviderNormalizeToolSchemasContext;
   },
 ): string | null {
-  const plugin = resolveProviderRuntimePlugin(params);
+  const plugin = ensureProviderRuntimePluginHandle(params).plugin;
   if (!plugin?.normalizeToolSchemas || !plugin.resolveToolSchemaCacheKey) {
     return null;
   }

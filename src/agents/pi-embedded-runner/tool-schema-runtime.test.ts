@@ -260,6 +260,31 @@ describe("tool schema runtime cache", () => {
     });
   });
 
+  it("uses the prepared provider runtime handle for cache key resolution", () => {
+    const runtimeHandle = {
+      provider: "example",
+      plugin: { id: "prepared-provider" },
+    };
+    mocks.normalizeProviderToolSchemasWithPlugin.mockImplementation(({ context }) => context.tools);
+
+    normalizeProviderToolSchemas({
+      provider: "example",
+      runtimeHandle: runtimeHandle as never,
+      tools: [makeTool("alpha", { type: "object" })] as never,
+    });
+
+    expect(mocks.resolveProviderToolSchemaNormalizeCacheKey).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runtimeHandle,
+      }),
+    );
+    expect(mocks.normalizeProviderToolSchemasWithPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runtimeHandle,
+      }),
+    );
+  });
+
   it("bypasses provider hooks that do not opt into hook-owned cache keys", () => {
     mocks.normalizeProviderToolSchemasWithPlugin.mockImplementation(({ context }) => context.tools);
     mocks.resolveProviderToolSchemaNormalizeCacheKey.mockReturnValue(null);
