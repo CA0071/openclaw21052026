@@ -7,6 +7,7 @@ import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import type { CliDeps } from "../../cli/outbound-send-deps.js";
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import {
   createSourceDeliveryPlan,
   resolveSourceDeliveryOutcome,
@@ -19,7 +20,6 @@ import {
   logMessageQueued,
   logSessionStateChange,
 } from "../../logging/diagnostic.js";
-import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { isCommandLaneTaskTimeoutError } from "../../process/command-queue.js";
 import { CommandLane } from "../../process/lanes.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -1140,17 +1140,20 @@ export async function runCronIsolatedAgentTurn(params: {
   };
 
   const turnStartedAtMs = Date.now();
-  logMessageQueued({
-    sessionId: prepared.context.runSessionId,
-    sessionKey: prepared.context.runSessionKey,
-    channel: "cron",
-    source: "cron-isolated",
-  });
-  logSessionStateChange({
-    sessionId: prepared.context.runSessionId,
-    sessionKey: prepared.context.runSessionKey,
-    state: "processing",
-  });
+  const diagnosticsEnabled = isDiagnosticsEnabled(params.cfg);
+  if (diagnosticsEnabled) {
+    logMessageQueued({
+      sessionId: prepared.context.runSessionId,
+      sessionKey: prepared.context.runSessionKey,
+      channel: "cron",
+      source: "cron-isolated",
+    });
+    logSessionStateChange({
+      sessionId: prepared.context.runSessionId,
+      sessionKey: prepared.context.runSessionKey,
+      state: "processing",
+    });
+  }
 
   let outcome: "completed" | "error" = "completed";
   let outcomeError: string | undefined;
@@ -1226,18 +1229,20 @@ export async function runCronIsolatedAgentTurn(params: {
       ),
     });
   } finally {
-    logSessionStateChange({
-      sessionId: prepared.context.runSessionId,
-      sessionKey: prepared.context.runSessionKey,
-      state: "idle",
-    });
-    logMessageProcessed({
-      channel: "cron",
-      sessionId: prepared.context.runSessionId,
-      sessionKey: prepared.context.runSessionKey,
-      durationMs: Date.now() - turnStartedAtMs,
-      outcome,
-      error: outcomeError,
-    });
+    if (diagnosticsEnabled) {
+      logSessionStateChange({
+        sessionId: prepared.context.runSessionId,
+        sessionKey: prepared.context.runSessionKey,
+        state: "idle",
+      });
+      logMessageProcessed({
+        channel: "cron",
+        sessionId: prepared.context.runSessionId,
+        sessionKey: prepared.context.runSessionKey,
+        durationMs: Date.now() - turnStartedAtMs,
+        outcome,
+        error: outcomeError,
+      });
+    }
   }
 }
