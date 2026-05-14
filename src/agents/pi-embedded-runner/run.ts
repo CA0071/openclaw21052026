@@ -1341,7 +1341,7 @@ export async function runEmbeddedPiAgent(
             bashElevated: params.bashElevated,
             timeoutMs: params.timeoutMs,
             runTimeoutOverrideMs: params.runTimeoutOverrideMs,
-            runId: params.runId,
+            runId: runLoopIterations > 1 ? `${params.runId}-retry-${runLoopIterations}` : params.runId,
             abortSignal: attemptAbortController.signal,
             replyOperation: params.replyOperation,
             shouldEmitToolResult: params.shouldEmitToolResult,
