@@ -90,6 +90,7 @@ export async function persistSessionUsageUpdate(params: {
   systemPromptReport?: SessionSystemPromptReport;
   cliSessionId?: string;
   cliSessionBinding?: import("../../config/sessions.js").CliSessionBinding;
+  sessionPatch?: Partial<SessionEntry>;
   logLabel?: string;
 }): Promise<boolean> {
   const { storePath, sessionKey } = params;
@@ -142,6 +143,7 @@ export async function persistSessionUsageUpdate(params: {
             contextTokens: resolvedContextTokens,
             systemPromptReport: params.systemPromptReport ?? entry.systemPromptReport,
             updatedAt: Date.now(),
+            ...params.sessionPatch,
           };
           if (hasUsage) {
             patch.inputTokens = params.usage?.input ?? 0;
@@ -191,6 +193,7 @@ export async function persistSessionUsageUpdate(params: {
             contextTokens: params.contextTokensUsed ?? entry.contextTokens,
             systemPromptReport: params.systemPromptReport ?? entry.systemPromptReport,
             updatedAt: Date.now(),
+            ...params.sessionPatch,
           };
           return applyCliSessionIdToSessionPatch(params, entry, patch);
         },
