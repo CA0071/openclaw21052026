@@ -68,31 +68,6 @@ function matchesExternalOption(
   return false;
 }
 
-function isDeclarationModuleId(id: string): boolean {
-  return id.endsWith(".d.ts") || id.endsWith(".d.mts") || id.endsWith(".d.cts");
-}
-
-function isPackageManagerTypeProbe(id: string, parentId: string | undefined): boolean {
-  const normalizedId = id.replaceAll("\\", "/");
-  const normalizedParentId = parentId?.replaceAll("\\", "/") ?? "";
-  return (
-    normalizedId.includes("/node_modules/undici-types/index.d.ts") ||
-    normalizedId.includes("/node_modules/undici/index.d.ts") ||
-    normalizedId.includes("/node_modules/@types/node-fetch/index.d.ts") ||
-    normalizedId.includes("/node_modules/node-fetch/@types/index.d.ts") ||
-    (isDeclarationModuleId(normalizedParentId) && normalizedId.endsWith("/node_modules/node-fetch"))
-  );
-}
-
-function isThirdPartyDeclarationTypeImport(id: string, parentId: string | undefined): boolean {
-  const normalizedParentId = parentId?.replaceAll("\\", "/") ?? "";
-  return (
-    id === "axios" &&
-    normalizedParentId.includes("node_modules/@slack/") &&
-    isDeclarationModuleId(normalizedParentId)
-  );
-}
-
 function buildInputOptions(options: InputOptionsArg): InputOptionsReturn {
   if (process.env.OPENCLAW_BUILD_VERBOSE === "1") {
     return undefined;
@@ -124,8 +99,6 @@ function buildInputOptions(options: InputOptionsArg): InputOptionsReturn {
     ...options,
     external(id: string, parentId: string | undefined, isResolved: boolean) {
       return (
-        isPackageManagerTypeProbe(id, parentId) ||
-        isThirdPartyDeclarationTypeImport(id, parentId) ||
         shouldNeverBundleDependency(id) ||
         matchesExternalOption(previousExternal, id, parentId, isResolved)
       );
