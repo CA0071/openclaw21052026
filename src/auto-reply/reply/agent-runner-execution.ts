@@ -1235,19 +1235,37 @@ export async function runAgentTurnWithFallback(params: {
       pendingFallbackCandidateRollback = undefined;
     }
   };
+  const rollbackFallbackCandidateSelectionWithRetry = async (
+    rollback: () => Promise<void>,
+    message: string,
+  ) => {
+    const attemptRollback = async (retry: boolean): Promise<boolean> => {
+      try {
+        await rollback();
+        clearPendingFallbackRollback(rollback);
+        return true;
+      } catch (rollbackError) {
+        logVerbose(`${retry ? "retry " : ""}${message} (non-fatal): ${String(rollbackError)}`);
+        return false;
+      }
+    };
+
+    if (await attemptRollback(false)) {
+      return;
+    }
+
+    await attemptRollback(true);
+  };
   const rollbackClassifiedFallbackCandidateSelection = async (provider: string, model: string) => {
     const pending = pendingFallbackCandidateRollback;
     if (!pending || pending.provider !== provider || pending.model !== model) {
       return;
     }
     pendingFallbackCandidateRollback = undefined;
-    try {
-      await pending.rollback();
-    } catch (rollbackError) {
-      logVerbose(
-        `failed to roll back classified fallback candidate selection (non-fatal): ${String(rollbackError)}`,
-      );
-    }
+    await rollbackFallbackCandidateSelectionWithRetry(
+      pending.rollback,
+      "failed to roll back classified fallback candidate selection",
+    );
   };
   const persistFallbackCandidateSelection = async (
     provider: string,
@@ -1635,14 +1653,10 @@ export async function runAgentTurnWithFallback(params: {
                 lifecycleTerminalEmitted = true;
 
                 if (rollbackFallbackCandidateSelection) {
-                  try {
-                    await rollbackFallbackCandidateSelection();
-                    clearPendingFallbackRollback(rollbackFallbackCandidateSelection);
-                  } catch (rollbackError) {
-                    logVerbose(
-                      `failed to roll back fallback candidate selection after success (non-fatal): ${String(rollbackError)}`,
-                    );
-                  }
+                  await rollbackFallbackCandidateSelectionWithRetry(
+                    rollbackFallbackCandidateSelection,
+                    "failed to roll back fallback candidate selection after success",
+                  );
                 }
                 return result;
               } catch (err) {
@@ -1651,14 +1665,10 @@ export async function runAgentTurnWithFallback(params: {
                 await assistantBridge.drain();
                 await reasoningBridge.drain();
                 if (rollbackFallbackCandidateSelection) {
-                  try {
-                    await rollbackFallbackCandidateSelection();
-                    clearPendingFallbackRollback(rollbackFallbackCandidateSelection);
-                  } catch (rollbackError) {
-                    logVerbose(
-                      `failed to roll back fallback candidate selection (non-fatal): ${String(rollbackError)}`,
-                    );
-                  }
+                  await rollbackFallbackCandidateSelectionWithRetry(
+                    rollbackFallbackCandidateSelection,
+                    "failed to roll back fallback candidate selection",
+                  );
                 }
                 emitAgentEvent({
                   runId,
@@ -2022,26 +2032,18 @@ export async function runAgentTurnWithFallback(params: {
               );
               attemptCompactionCount = Math.max(attemptCompactionCount, resultCompactionCount);
               if (rollbackFallbackCandidateSelection) {
-                try {
-                  await rollbackFallbackCandidateSelection();
-                  clearPendingFallbackRollback(rollbackFallbackCandidateSelection);
-                } catch (rollbackError) {
-                  logVerbose(
-                    `failed to roll back fallback candidate selection after success (non-fatal): ${String(rollbackError)}`,
-                  );
-                }
+                await rollbackFallbackCandidateSelectionWithRetry(
+                  rollbackFallbackCandidateSelection,
+                  "failed to roll back fallback candidate selection after success",
+                );
               }
               return result;
             } catch (err) {
               if (rollbackFallbackCandidateSelection) {
-                try {
-                  await rollbackFallbackCandidateSelection();
-                  clearPendingFallbackRollback(rollbackFallbackCandidateSelection);
-                } catch (rollbackError) {
-                  logVerbose(
-                    `failed to roll back fallback candidate selection (non-fatal): ${String(rollbackError)}`,
-                  );
-                }
+                await rollbackFallbackCandidateSelectionWithRetry(
+                  rollbackFallbackCandidateSelection,
+                  "failed to roll back fallback candidate selection",
+                );
               }
               lifecycleBackstop.emit("error", err);
               throw err;
