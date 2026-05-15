@@ -4,8 +4,8 @@ import {
   createChannelMessageReplyPipeline,
   deliverInboundReplyWithMessageSendContext,
 } from "openclaw/plugin-sdk/channel-message";
-import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
 import {
+  readChannelAllowFromStore,
   recordInboundSession,
   upsertChannelPairingRequest,
 } from "openclaw/plugin-sdk/conversation-runtime";
@@ -14,8 +14,12 @@ import { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/re
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
-import { readSessionUpdatedAt, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
-import { loadSessionStore } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  getSessionEntry,
+  listSessionEntries,
+  patchSessionEntry,
+  readSessionUpdatedAt,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { listSkillCommandsForAgents } from "openclaw/plugin-sdk/skill-commands-runtime";
 import { enqueueSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
@@ -28,16 +32,17 @@ import { wasSentByBot } from "./sent-message-cache.js";
 
 export type TelegramBotDeps = {
   getRuntimeConfig: typeof getRuntimeConfig;
-  resolveStorePath: typeof resolveStorePath;
-  loadSessionStore?: typeof loadSessionStore;
-  readSessionUpdatedAt?: typeof readSessionUpdatedAt;
-  recordInboundSession?: typeof recordInboundSession;
-  recordChannelActivity?: typeof recordChannelActivity;
-  resolveInboundLastRouteSessionKey?: typeof resolveInboundLastRouteSessionKey;
-  resolvePinnedMainDmOwnerFromAllowlist?: typeof resolvePinnedMainDmOwnerFromAllowlist;
-  buildChannelTurnContext?: typeof buildChannelTurnContext;
+  getSessionEntry: typeof getSessionEntry;
+  listSessionEntries: typeof listSessionEntries;
+  patchSessionEntry: typeof patchSessionEntry;
   readChannelAllowFromStore: typeof readChannelAllowFromStore;
   upsertChannelPairingRequest: typeof upsertChannelPairingRequest;
+  recordChannelActivity?: typeof recordChannelActivity;
+  buildChannelTurnContext?: typeof buildChannelTurnContext;
+  readSessionUpdatedAt?: typeof readSessionUpdatedAt;
+  recordInboundSession?: typeof recordInboundSession;
+  resolveInboundLastRouteSessionKey?: typeof resolveInboundLastRouteSessionKey;
+  resolvePinnedMainDmOwnerFromAllowlist?: typeof resolvePinnedMainDmOwnerFromAllowlist;
   enqueueSystemEvent: typeof enqueueSystemEvent;
   dispatchReplyWithBufferedBlockDispatcher: typeof dispatchReplyWithBufferedBlockDispatcher;
   loadWebMedia?: typeof loadWebMedia;
@@ -58,14 +63,26 @@ export const defaultTelegramBotDeps: TelegramBotDeps = {
   get getRuntimeConfig() {
     return getRuntimeConfig;
   },
-  get resolveStorePath() {
-    return resolveStorePath;
+  get getSessionEntry() {
+    return getSessionEntry;
+  },
+  get listSessionEntries() {
+    return listSessionEntries;
+  },
+  get patchSessionEntry() {
+    return patchSessionEntry;
   },
   get readChannelAllowFromStore() {
     return readChannelAllowFromStore;
   },
-  get loadSessionStore() {
-    return loadSessionStore;
+  get upsertChannelPairingRequest() {
+    return upsertChannelPairingRequest;
+  },
+  get recordChannelActivity() {
+    return recordChannelActivity;
+  },
+  get buildChannelTurnContext() {
+    return buildChannelTurnContext;
   },
   get readSessionUpdatedAt() {
     return readSessionUpdatedAt;
@@ -73,20 +90,11 @@ export const defaultTelegramBotDeps: TelegramBotDeps = {
   get recordInboundSession() {
     return recordInboundSession;
   },
-  get recordChannelActivity() {
-    return recordChannelActivity;
-  },
   get resolveInboundLastRouteSessionKey() {
     return resolveInboundLastRouteSessionKey;
   },
   get resolvePinnedMainDmOwnerFromAllowlist() {
     return resolvePinnedMainDmOwnerFromAllowlist;
-  },
-  get buildChannelTurnContext() {
-    return buildChannelTurnContext;
-  },
-  get upsertChannelPairingRequest() {
-    return upsertChannelPairingRequest;
   },
   get enqueueSystemEvent() {
     return enqueueSystemEvent;
