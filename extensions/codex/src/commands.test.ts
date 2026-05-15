@@ -205,6 +205,137 @@ describe("codex command", () => {
     expect(result.text).not.toContain("<@U123>");
   });
 
+  it("returns a 4-button focused picker (plugins/permissions/account/help) in a 2x2 grid when /codex is invoked with no args", async () => {
+    const result = await handleCodexCommand(createContext(""));
+
+    // Text fallback lists the 4 picker verbs and tells users help shows the full surface.
+    expect(result.text).toContain("Codex commands. Pick a category or type:");
+    expect(result.text).toContain("/codex plugins menu");
+    expect(result.text).toContain("/codex permissions menu");
+    expect(result.text).toContain("/codex account");
+    expect(result.text).toContain("/codex help");
+    expect(result.text).toContain("Tap 'help' (or type /codex help) for the full list");
+    expect(result.text).toContain("Top-level shortcuts cover everyday operations");
+
+    // Channel-agnostic presentation block: 4 verbs.
+    expect(result.presentation).toBeDefined();
+    const buttonsBlock = result.presentation?.blocks.find((b) => b.type === "buttons");
+    expect(buttonsBlock).toBeDefined();
+    if (buttonsBlock && buttonsBlock.type === "buttons") {
+      const labels = buttonsBlock.buttons.map((b) => b.label);
+      expect(labels).toEqual(["plugins", "permissions", "account", "help"]);
+      expect(buttonsBlock.buttons.find((b) => b.label === "plugins")?.value).toBe(
+        "/codex plugins menu",
+      );
+      expect(buttonsBlock.buttons.find((b) => b.label === "permissions")?.value).toBe(
+        "/codex permissions menu",
+      );
+      expect(buttonsBlock.buttons.find((b) => b.label === "account")?.value).toBe("/codex account");
+      expect(buttonsBlock.buttons.find((b) => b.label === "help")?.value).toBe("/codex help");
+    }
+    // Telegram inline keyboard: 2x2 grid.
+    //   Row 1: [plugins] [permissions]   -- sub-menus, cdx_* for in-place edit
+    //   Row 2: [account] [help]          -- leaf actions, tgcmd: for chat-command dispatch
+    const telegramChannel = (result.channelData as { telegram?: { buttons?: unknown } } | undefined)
+      ?.telegram;
+    const tgButtons = telegramChannel?.buttons as
+      | Array<Array<{ text: string; callback_data: string }>>
+      | undefined;
+    expect(tgButtons).toBeDefined();
+    expect(tgButtons?.length).toBe(2);
+    expect(tgButtons?.[0]).toEqual([
+      { text: "plugins", callback_data: "cdx_plugins_menu" },
+      { text: "permissions", callback_data: "cdx_perm_menu" },
+    ]);
+    expect(tgButtons?.[1]).toEqual([
+      { text: "account", callback_data: "tgcmd:/codex account" },
+      { text: "help", callback_data: "tgcmd:/codex help" },
+    ]);
+  });
+
+  it("returns the fast-mode picker when /codex fast menu is invoked", async () => {
+    const result = await handleCodexCommand(createContext("fast menu"));
+    expect(result.text).toContain("Codex fast mode. Pick one or type /codex fast <mode>:");
+    expect(result.text).toContain("/codex fast on");
+    expect(result.text).toContain("/codex fast off");
+    expect(result.text).toContain("/codex fast status");
+    expect(result.text).toContain("Type '/codex' to go back to the main menu.");
+    const buttonsBlock = result.presentation?.blocks.find((b) => b.type === "buttons");
+    expect(buttonsBlock).toBeDefined();
+    if (buttonsBlock && buttonsBlock.type === "buttons") {
+      expect(buttonsBlock.buttons.map((b) => b.label)).toEqual(["on", "off", "status", "← back"]);
+      expect(buttonsBlock.buttons.find((b) => b.label === "← back")?.value).toBe("/codex");
+    }
+    const tg = (result.channelData as { telegram?: { buttons?: unknown } } | undefined)?.telegram;
+    const rows = tg?.buttons as Array<Array<{ text: string; callback_data: string }>> | undefined;
+    expect(rows).toEqual([
+      [{ text: "on", callback_data: "tgcmd:/codex fast on" }],
+      [{ text: "off", callback_data: "tgcmd:/codex fast off" }],
+      [{ text: "status", callback_data: "tgcmd:/codex fast status" }],
+      [{ text: "← back", callback_data: "cdx_top" }],
+    ]);
+  });
+
+  it("returns the permissions-mode picker when /codex permissions menu is invoked", async () => {
+    const result = await handleCodexCommand(createContext("permissions menu"));
+    expect(result.text).toContain("Codex permissions. Pick one or type /codex permissions <mode>:");
+    expect(result.text).toContain("/codex permissions default");
+    expect(result.text).toContain("/codex permissions yolo");
+    expect(result.text).toContain("/codex permissions status");
+    expect(result.text).toContain("Type '/codex' to go back to the main menu.");
+    const buttonsBlock = result.presentation?.blocks.find((b) => b.type === "buttons");
+    if (buttonsBlock && buttonsBlock.type === "buttons") {
+      expect(buttonsBlock.buttons.map((b) => b.label)).toEqual([
+        "default",
+        "yolo",
+        "status",
+        "← back",
+      ]);
+      expect(buttonsBlock.buttons.find((b) => b.label === "← back")?.value).toBe("/codex");
+    }
+    const tg = (result.channelData as { telegram?: { buttons?: unknown } } | undefined)?.telegram;
+    const rows = tg?.buttons as Array<Array<{ text: string; callback_data: string }>> | undefined;
+    expect(rows).toEqual([
+      [{ text: "default", callback_data: "tgcmd:/codex permissions default" }],
+      [{ text: "yolo", callback_data: "tgcmd:/codex permissions yolo" }],
+      [{ text: "status", callback_data: "tgcmd:/codex permissions status" }],
+      [{ text: "← back", callback_data: "cdx_top" }],
+    ]);
+  });
+
+  it("returns the computer-use picker when /codex computer-use menu is invoked", async () => {
+    const result = await handleCodexCommand(createContext("computer-use menu"));
+    expect(result.text).toContain(
+      "Codex computer-use. Pick one or type /codex computer-use <action>:",
+    );
+    expect(result.text).toContain("/codex computer-use status");
+    expect(result.text).toContain("/codex computer-use install");
+    expect(result.text).toContain(
+      "Flag-driven invocations (--source, --marketplace-path, --marketplace) are not in the picker",
+    );
+    // computer-use is presented under plugins, so back goes there (not /codex).
+    expect(result.text).toContain("Type '/codex plugins menu' to go back to the plugins menu.");
+    const buttonsBlock = result.presentation?.blocks.find((b) => b.type === "buttons");
+    if (buttonsBlock && buttonsBlock.type === "buttons") {
+      expect(buttonsBlock.buttons.map((b) => b.label)).toEqual(["status", "install", "← back"]);
+      expect(buttonsBlock.buttons.find((b) => b.label === "← back")?.value).toBe(
+        "/codex plugins menu",
+      );
+    }
+    const tg = (result.channelData as { telegram?: { buttons?: unknown } } | undefined)?.telegram;
+    const rows = tg?.buttons as Array<Array<{ text: string; callback_data: string }>> | undefined;
+    expect(rows).toEqual([
+      [{ text: "status", callback_data: "tgcmd:/codex computer-use status" }],
+      [{ text: "install", callback_data: "tgcmd:/codex computer-use install" }],
+      [{ text: "← back", callback_data: "cdx_plugins_menu" }],
+    ]);
+  });
+
+  it("returns the computeruse picker for the no-hyphen alias too", async () => {
+    const result = await handleCodexCommand(createContext("computeruse menu"));
+    expect(result.text).toContain("Codex computer-use. Pick one or type /codex computer-use");
+  });
+
   it("keeps command loader failures on the Codex command surface", async () => {
     const result = await handleCodexCommand(createContext("account"), {
       loadSubcommandHandler: async () => {

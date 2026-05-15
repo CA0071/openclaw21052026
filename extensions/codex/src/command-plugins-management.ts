@@ -25,7 +25,12 @@ export type CodexPluginConfigEntry = {
   allow_destructive_actions?: boolean;
 };
 
-const RESTART_HINT = "Run 'openclaw gateway restart' to load the new policy.";
+// Plugin lifecycle changes (enable/disable/toggle/remove/add) write to
+// openclaw.json synchronously. The Codex app-server picks up the new policy
+// when the next thread starts; in-flight conversations keep the old policy
+// until /new or /reset. A full gateway restart is NOT needed.
+const POLICY_REFRESH_HINT =
+  "New Codex conversations pick this up automatically. Use /new or /reset to refresh the current one.";
 
 export async function handleCodexPluginsSubcommand(
   _ctx: PluginCommandContext,
@@ -36,6 +41,14 @@ export async function handleCodexPluginsSubcommand(
   const normalized = verb.toLowerCase();
   if (normalized === "help") {
     return { text: buildPluginsHelp() };
+  }
+
+  if (normalized === "menu" || normalized === "actions") {
+    // Sub-action picker rendered when the top-level `/codex` verb picker routes here.
+    // Lists every action verb that round-trips through a button (no required args).
+    // `add` is omitted because it needs three positional args, so a single click can't
+    // construct the command; users type that one by hand.
+    return buildPluginsMenuReply();
   }
 
   if (normalized === "list" || normalized === "ls") {
@@ -76,7 +89,7 @@ export async function handleCodexPluginsSubcommand(
       block[target] = { ...block[target], enabled: wantEnabled };
     });
     return {
-      text: `${target}: ${wantEnabled ? "enabled" : "disabled"} in openclaw.json. ${RESTART_HINT}`,
+      text: `${target}: ${wantEnabled ? "enabled" : "disabled"} in openclaw.json. ${POLICY_REFRESH_HINT}`,
     };
   }
 
@@ -90,7 +103,7 @@ export async function handleCodexPluginsSubcommand(
       block[target] = { ...block[target], enabled: wantEnabled };
     });
     return {
-      text: `${target}: ${wantEnabled ? "OFF -> ON" : "ON -> OFF"}. ${RESTART_HINT}`,
+      text: `${target}: ${wantEnabled ? "OFF -> ON" : "ON -> OFF"}. ${POLICY_REFRESH_HINT}`,
     };
   }
 
@@ -103,7 +116,7 @@ export async function handleCodexPluginsSubcommand(
       delete block[target];
     });
     return {
-      text: `Removed '${target}' from openclaw.json. ${RESTART_HINT}`,
+      text: `Removed '${target}' from openclaw.json. ${POLICY_REFRESH_HINT}`,
     };
   }
 
@@ -134,7 +147,7 @@ export async function handleCodexPluginsSubcommand(
     return {
       text:
         `Added '${target}' (${pluginName} from ${typedMarketplace}) to openclaw.json. ` +
-        RESTART_HINT,
+        POLICY_REFRESH_HINT,
     };
   }
 
@@ -147,6 +160,7 @@ export function buildPluginsHelp(): string {
   return [
     "Codex sub-plugin management (writes only to ~/.openclaw/openclaw.json, never to ~/.codex/config.toml):",
     "- /codex plugins                  (alias for list)",
+    "- /codex plugins menu             interactive picker of sub-actions (used by the /codex picker)",
     "- /codex plugins list             show all configured Codex sub-plugins",
     "- /codex plugins enable <name>    enable a configured sub-plugin",
     "- /codex plugins disable <name>   disable a configured sub-plugin",
@@ -157,6 +171,82 @@ export function buildPluginsHelp(): string {
     "- /codex plugins remove <name>    remove the entry entirely",
     "- /codex plugins help             this help",
   ].join("\n");
+}
+
+/**
+ * Sub-action picker for `/codex plugins menu`. Renders one button per action that
+ * round-trips cleanly through a single click. Each button's `callback_data` uses
+ * the `tgcmd:` prefix so the click is processed as a native slash command, which
+ * keeps the reply path live (see OCI-016 build log entry for why raw slash drops
+ * the reply).
+ */
+export function buildPluginsMenuReply(): PluginCommandResult {
+  // Sub-actions for the plugins menu. Two intentional omissions:
+  // 1. `computer-use` auto-populates into the codex plugins config alongside
+  //    chrome/browser/build-* via the codex migration, so it appears in the
+  //    dynamic enable/disable/toggle pickers like any other plugin. The
+  //    `/codex computer-use status` and `/codex computer-use install` commands
+  //    remain typeable for explicit install flows.
+  // 2. `remove` is deliberately not picker-exposed: a single tap deletes the
+  //    plugin entry and the recovery path requires knowing the marketplace +
+  //    plugin name for the `add` command. `disable` covers the common reversible
+  //    case. Power users can still type `/codex plugins remove <name>`.
+  const actions: Array<{ label: string; command: string }> = [
+    { label: "list", command: "/codex plugins list" },
+    { label: "enable", command: "/codex plugins enable" },
+    { label: "disable", command: "/codex plugins disable" },
+    { label: "toggle", command: "/codex plugins toggle" },
+    { label: "help", command: "/codex plugins help" },
+  ];
+
+  const fallbackTextLines = [
+    "Codex plugins. Pick a sub-action or type the command:",
+    "",
+    ...actions.map((a, i) => `  ${i + 1}. ${a.command}`),
+    "",
+    "Type '/codex' to go back to the main menu. Type '/codex plugins help' for the full surface (including marketplace add).",
+  ];
+
+  const presentation: MessagePresentation = {
+    title: "Codex plugins: actions",
+    blocks: [
+      { type: "text", text: "Pick a Codex plugins action:" },
+      {
+        type: "buttons",
+        buttons: [
+          ...actions.map((a) => ({ label: a.label, value: a.command })),
+          { label: "← back", value: "/codex" },
+        ],
+      },
+    ],
+  };
+
+  // Telegram-specific callback_data: navigation buttons (enable/disable/toggle/remove)
+  // use the `cdx_*` prefix so they edit the picker message in place. Leaf actions
+  // (list, help) stay on `tgcmd:` so they fire as real chat commands and produce
+  // confirmation replies.
+  const telegramNavCallback: Record<string, string> = {
+    "/codex plugins enable": "cdx_picker_enable",
+    "/codex plugins disable": "cdx_picker_disable",
+    "/codex plugins toggle": "cdx_picker_toggle",
+  };
+  return {
+    text: fallbackTextLines.join("\n"),
+    presentation,
+    channelData: {
+      telegram: {
+        buttons: [
+          ...actions.map((a) => [
+            {
+              text: a.label,
+              callback_data: telegramNavCallback[a.command] ?? `tgcmd:${a.command}`,
+            },
+          ]),
+          [{ text: "← back", callback_data: "cdx_top" }],
+        ],
+      },
+    },
+  };
 }
 
 /**
@@ -201,6 +291,8 @@ export function buildPluginPickerReply(
     }),
     "",
     `Type: /codex plugins ${canonicalVerb} <name>`,
+    "",
+    "Type '/codex plugins menu' to go back to the plugins menu.",
   ];
 
   const presentation: MessagePresentation = {
@@ -209,23 +301,54 @@ export function buildPluginPickerReply(
       { type: "text", text: `Pick a plugin to ${canonicalVerb}:` },
       {
         type: "buttons",
-        buttons: filtered.map((key) => {
-          const entry = plugins[key] ?? {};
-          const state = entry.enabled === false ? " (OFF)" : "";
-          return {
-            label: `${key}${state}`,
-            // Round-trips back as a chat message on channels that route button values that way;
-            // channels without that infrastructure simply render the label as a non-actionable button.
-            value: `/codex plugins ${canonicalVerb} ${key}`,
-          };
-        }),
+        buttons: [
+          ...filtered.map((key) => {
+            const entry = plugins[key] ?? {};
+            const state = entry.enabled === false ? " (OFF)" : "";
+            return {
+              label: `${key}${state}`,
+              // Round-trips back as a chat message on channels that route button values that way;
+              // channels without that infrastructure simply render the label as a non-actionable button.
+              value: `/codex plugins ${canonicalVerb} ${key}`,
+            };
+          }),
+          { label: "← back", value: "/codex plugins menu" },
+        ],
       },
     ],
   };
 
+  // Telegram-specific inline_keyboard payload. The Telegram outbound adapter reads
+  // channelData.telegram.buttons and renders an inline keyboard. The `tgcmd:` prefix
+  // makes Telegram's callback_query handler treat the click as a NATIVE slash command
+  // (commandSource: "native") via parseTelegramNativeCommandCallbackData, which is what
+  // keeps the reply path live. Without the prefix the synthetic message goes through the
+  // regular text path and the dispatcher's reply text is dropped before it reaches the
+  // Telegram outbound adapter. Other channels ignore channelData.telegram and fall back
+  // to the text + presentation blocks above. The trailing `← back` row brings the user
+  // up a level to the plugins menu.
+  const telegramButtons = [
+    ...filtered.map((key) => {
+      const entry = plugins[key] ?? {};
+      const state = entry.enabled === false ? " (OFF)" : "";
+      return [
+        {
+          text: `${key}${state}`,
+          callback_data: `tgcmd:/codex plugins ${canonicalVerb} ${key}`,
+        },
+      ];
+    }),
+    [{ text: "← back", callback_data: "cdx_plugins_menu" }],
+  ];
+
   return {
     text: fallbackTextLines.join("\n"),
     presentation,
+    channelData: {
+      telegram: {
+        buttons: telegramButtons,
+      },
+    },
   };
 }
 
@@ -251,6 +374,6 @@ export function formatPluginList(plugins: Record<string, CodexPluginConfigEntry>
         `  ${r.state}  ${r.key.padEnd(keyW)}  ${r.pluginName.padEnd(pluginW)}  [${r.marketplace}]`,
     ),
     "",
-    "Run 'openclaw gateway restart' to load any policy changes.",
+    "New Codex conversations pick up policy changes automatically; /new or /reset to refresh the current one.",
   ].join("\n");
 }

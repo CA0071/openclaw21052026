@@ -130,9 +130,28 @@ describe("Codex /codex plugins subcommand", () => {
     const buttonsBlock = result.presentation?.blocks.find((b) => b.type === "buttons");
     expect(buttonsBlock).toBeDefined();
     if (buttonsBlock && buttonsBlock.type === "buttons") {
-      expect(buttonsBlock.buttons.map((b) => b.label)).toEqual(["chrome", "hugging-face"]);
+      // Plugin entries + trailing back button to the plugins menu.
+      expect(buttonsBlock.buttons.map((b) => b.label)).toEqual([
+        "chrome",
+        "hugging-face",
+        "← back",
+      ]);
       expect(buttonsBlock.buttons[0].value).toBe("/codex plugins disable chrome");
+      expect(buttonsBlock.buttons.find((b) => b.label === "← back")?.value).toBe(
+        "/codex plugins menu",
+      );
     }
+
+    // Telegram-specific inline keyboard payload so the button render path on Telegram
+    // matches /model rather than falling back to plain text. The `tgcmd:` prefix is what
+    // routes the click as a native slash command, which is what keeps the reply path live.
+    const telegramChannel = (result.channelData as { telegram?: { buttons?: unknown } } | undefined)
+      ?.telegram;
+    expect(telegramChannel?.buttons).toEqual([
+      [{ text: "chrome", callback_data: "tgcmd:/codex plugins disable chrome" }],
+      [{ text: "hugging-face", callback_data: "tgcmd:/codex plugins disable hugging-face" }],
+      [{ text: "← back", callback_data: "cdx_plugins_menu" }],
+    ]);
   });
 
   it("returns a picker for 'enable' that only lists disabled plugins", async () => {
@@ -152,7 +171,11 @@ describe("Codex /codex plugins subcommand", () => {
 
     const buttonsBlock = result.presentation?.blocks.find((b) => b.type === "buttons");
     if (buttonsBlock && buttonsBlock.type === "buttons") {
-      expect(buttonsBlock.buttons.map((b) => b.value)).toEqual(["/codex plugins enable documents"]);
+      // Plugin entries + trailing back button.
+      expect(buttonsBlock.buttons.map((b) => b.value)).toEqual([
+        "/codex plugins enable documents",
+        "/codex plugins menu",
+      ]);
     }
   });
 
@@ -170,6 +193,61 @@ describe("Codex /codex plugins subcommand", () => {
     expect(result.text).toContain("Pick a Codex sub-plugin to remove");
     expect(result.text).toContain("chrome");
     expect(result.text).toContain("documents");
+  });
+
+  it("returns a sub-action picker (list/enable/disable/toggle/help) when 'menu' is invoked", async () => {
+    const io = inMemoryIO({
+      chrome: { enabled: true, marketplaceName: "openai-bundled", pluginName: "chrome" },
+    });
+    const result = await handleCodexPluginsSubcommand(fakeCtx, ["menu"], io);
+    expect(result.text).toContain("Codex plugins. Pick a sub-action");
+    expect(result.text).toContain("/codex plugins list");
+    expect(result.text).toContain("/codex plugins enable");
+    expect(result.text).toContain("/codex plugins disable");
+    expect(result.text).toContain("/codex plugins toggle");
+    // Two intentional omissions: computer-use (auto-populates, appears in dynamic
+    // pickers) and remove (destructive with non-obvious recovery; stays typeable).
+    expect(result.text).not.toContain("/codex computer-use menu");
+    expect(result.text).not.toContain("/codex plugins remove");
+    expect(result.text).toContain("/codex plugins help");
+    // Picker no longer mentions the marketplace add command (it lives in /codex plugins help
+    // instead, since add takes 3 args and can't be picker-ed).
+    expect(result.text).not.toContain("add <name> <marketplace> <pluginName>");
+    expect(result.text).toContain("/codex plugins help");
+    expect(result.text).toContain("Type '/codex' to go back to the main menu.");
+    const buttonsBlock = result.presentation?.blocks.find((b) => b.type === "buttons");
+    expect(buttonsBlock).toBeDefined();
+    if (buttonsBlock && buttonsBlock.type === "buttons") {
+      expect(buttonsBlock.buttons.map((b) => b.label)).toEqual([
+        "list",
+        "enable",
+        "disable",
+        "toggle",
+        "help",
+        "← back",
+      ]);
+      // Back goes to the top-level /codex picker.
+      expect(buttonsBlock.buttons.find((b) => b.label === "← back")?.value).toBe("/codex");
+    }
+    const tg = (result.channelData as { telegram?: { buttons?: unknown } } | undefined)?.telegram;
+    const rows = tg?.buttons as Array<Array<{ text: string; callback_data: string }>> | undefined;
+    expect(rows).toEqual([
+      // Navigation buttons (enable/disable/toggle) use the cdx_* prefix so the
+      // bot edits the picker message in place. List and help fire as real chat
+      // commands (tgcmd:) because they produce content replies.
+      [{ text: "list", callback_data: "tgcmd:/codex plugins list" }],
+      [{ text: "enable", callback_data: "cdx_picker_enable" }],
+      [{ text: "disable", callback_data: "cdx_picker_disable" }],
+      [{ text: "toggle", callback_data: "cdx_picker_toggle" }],
+      [{ text: "help", callback_data: "tgcmd:/codex plugins help" }],
+      [{ text: "← back", callback_data: "cdx_top" }],
+    ]);
+  });
+
+  it("treats 'actions' as an alias for 'menu' to ease discoverability", async () => {
+    const io = inMemoryIO();
+    const result = await handleCodexPluginsSubcommand(fakeCtx, ["actions"], io);
+    expect(result.text).toContain("Codex plugins. Pick a sub-action");
   });
 
   it("returns an empty-state message when 'disable' is called and no plugins are enabled", async () => {
