@@ -1,3 +1,4 @@
+import type { MessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import type { PluginCommandContext, PluginCommandResult } from "openclaw/plugin-sdk/plugin-entry";
 import {
   CODEX_PLUGINS_MARKETPLACE_NAMES,
@@ -44,6 +45,18 @@ export async function handleCodexPluginsSubcommand(
 
   const target = args[0];
   if (!target) {
+    // For verbs that operate on a configured plugin, return a picker (text fallback + button presentation).
+    // The `add` verb takes new info and can't be picker-ed.
+    if (
+      normalized === "enable" ||
+      normalized === "disable" ||
+      normalized === "toggle" ||
+      normalized === "remove" ||
+      normalized === "rm"
+    ) {
+      const current = (await io.readConfig()).plugins ?? {};
+      return buildPluginPickerReply(normalized, current);
+    }
     return {
       text: `Usage: /codex plugins ${normalized} <name>${
         normalized === "add" ? " <marketplace> <pluginName>" : ""
@@ -144,6 +157,76 @@ export function buildPluginsHelp(): string {
     "- /codex plugins remove <name>    remove the entry entirely",
     "- /codex plugins help             this help",
   ].join("\n");
+}
+
+/**
+ * For verbs that take a plugin name target (enable/disable/toggle/remove), build a picker
+ * when no target is supplied. Returns both a text fallback (every channel) and a
+ * MessagePresentation block with buttons (channels that render interactive blocks).
+ * Filters by relevant state: `disable` only lists enabled, `enable` only lists disabled,
+ * `toggle`/`remove` list all.
+ */
+export function buildPluginPickerReply(
+  verb: "enable" | "disable" | "toggle" | "remove" | "rm",
+  plugins: Record<string, CodexPluginConfigEntry>,
+): PluginCommandResult {
+  const keys = Object.keys(plugins).sort();
+  const canonicalVerb = verb === "rm" ? "remove" : verb;
+  const filtered = keys.filter((key) => {
+    const enabled = plugins[key]?.enabled !== false;
+    if (canonicalVerb === "disable") return enabled;
+    if (canonicalVerb === "enable") return !enabled;
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    return {
+      text:
+        canonicalVerb === "disable"
+          ? "No enabled Codex sub-plugins to disable. Run '/codex plugins list' to see current state."
+          : canonicalVerb === "enable"
+            ? "No disabled Codex sub-plugins to enable. Run '/codex plugins list' to see current state."
+            : "No Codex sub-plugins configured. Run '/codex plugins add <name> <marketplace> <pluginName>' to add one.",
+    };
+  }
+
+  const fallbackTextLines = [
+    `Pick a Codex sub-plugin to ${canonicalVerb}:`,
+    "",
+    ...filtered.map((key, i) => {
+      const entry = plugins[key] ?? {};
+      const state = entry.enabled === false ? "OFF" : "ON";
+      const marketplace = entry.marketplaceName ?? "?";
+      return `  ${i + 1}. ${key}  (${state}, ${marketplace})`;
+    }),
+    "",
+    `Type: /codex plugins ${canonicalVerb} <name>`,
+  ];
+
+  const presentation: MessagePresentation = {
+    title: `Codex plugins: ${canonicalVerb}`,
+    blocks: [
+      { type: "text", text: `Pick a plugin to ${canonicalVerb}:` },
+      {
+        type: "buttons",
+        buttons: filtered.map((key) => {
+          const entry = plugins[key] ?? {};
+          const state = entry.enabled === false ? " (OFF)" : "";
+          return {
+            label: `${key}${state}`,
+            // Round-trips back as a chat message on channels that route button values that way;
+            // channels without that infrastructure simply render the label as a non-actionable button.
+            value: `/codex plugins ${canonicalVerb} ${key}`,
+          };
+        }),
+      },
+    ],
+  };
+
+  return {
+    text: fallbackTextLines.join("\n"),
+    presentation,
+  };
 }
 
 export function formatPluginList(plugins: Record<string, CodexPluginConfigEntry>): string {

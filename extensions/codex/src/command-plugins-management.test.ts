@@ -103,6 +103,85 @@ describe("Codex /codex plugins subcommand", () => {
     expect(result.text).toContain("not configured");
   });
 
+  it("returns a picker when 'disable' is called without a target", async () => {
+    const io = inMemoryIO({
+      chrome: { enabled: true, marketplaceName: "openai-bundled", pluginName: "chrome" },
+      documents: {
+        enabled: false,
+        marketplaceName: "openai-primary-runtime",
+        pluginName: "documents",
+      },
+      "hugging-face": {
+        enabled: true,
+        marketplaceName: "openai-curated",
+        pluginName: "hugging-face",
+      },
+    });
+
+    const result = await handleCodexPluginsSubcommand(fakeCtx, ["disable"], io);
+    expect(result.text).toContain("Pick a Codex sub-plugin to disable");
+    // Filter to enabled-only: chrome and hugging-face show, documents (OFF) does not.
+    expect(result.text).toContain("chrome");
+    expect(result.text).toContain("hugging-face");
+    expect(result.text).not.toContain("1. documents");
+
+    expect(result.presentation).toBeDefined();
+    expect(result.presentation?.blocks).toHaveLength(2);
+    const buttonsBlock = result.presentation?.blocks.find((b) => b.type === "buttons");
+    expect(buttonsBlock).toBeDefined();
+    if (buttonsBlock && buttonsBlock.type === "buttons") {
+      expect(buttonsBlock.buttons.map((b) => b.label)).toEqual(["chrome", "hugging-face"]);
+      expect(buttonsBlock.buttons[0].value).toBe("/codex plugins disable chrome");
+    }
+  });
+
+  it("returns a picker for 'enable' that only lists disabled plugins", async () => {
+    const io = inMemoryIO({
+      chrome: { enabled: true, marketplaceName: "openai-bundled", pluginName: "chrome" },
+      documents: {
+        enabled: false,
+        marketplaceName: "openai-primary-runtime",
+        pluginName: "documents",
+      },
+    });
+
+    const result = await handleCodexPluginsSubcommand(fakeCtx, ["enable"], io);
+    expect(result.text).toContain("Pick a Codex sub-plugin to enable");
+    expect(result.text).toContain("documents");
+    expect(result.text).not.toContain("chrome");
+
+    const buttonsBlock = result.presentation?.blocks.find((b) => b.type === "buttons");
+    if (buttonsBlock && buttonsBlock.type === "buttons") {
+      expect(buttonsBlock.buttons.map((b) => b.value)).toEqual(["/codex plugins enable documents"]);
+    }
+  });
+
+  it("returns a picker for 'remove' that lists every configured plugin regardless of state", async () => {
+    const io = inMemoryIO({
+      chrome: { enabled: true, marketplaceName: "openai-bundled", pluginName: "chrome" },
+      documents: {
+        enabled: false,
+        marketplaceName: "openai-primary-runtime",
+        pluginName: "documents",
+      },
+    });
+
+    const result = await handleCodexPluginsSubcommand(fakeCtx, ["remove"], io);
+    expect(result.text).toContain("Pick a Codex sub-plugin to remove");
+    expect(result.text).toContain("chrome");
+    expect(result.text).toContain("documents");
+  });
+
+  it("returns an empty-state message when 'disable' is called and no plugins are enabled", async () => {
+    const io = inMemoryIO({
+      chrome: { enabled: false, marketplaceName: "openai-bundled", pluginName: "chrome" },
+    });
+
+    const result = await handleCodexPluginsSubcommand(fakeCtx, ["disable"], io);
+    expect(result.text).toContain("No enabled Codex sub-plugins to disable");
+    expect(result.presentation).toBeUndefined();
+  });
+
   it("help lists every supported verb", async () => {
     const io = inMemoryIO();
     const result = await handleCodexPluginsSubcommand(fakeCtx, ["help"], io);
