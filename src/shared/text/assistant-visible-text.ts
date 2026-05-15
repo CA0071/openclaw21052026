@@ -18,12 +18,13 @@ const LEGACY_BRACKET_TOOL_BLOCK_QUICK_RE = /\[\s*\/?\s*TOOL_(?:CALL|RESULT)\s*\]
  * closing tag, or to end-of-string if the stream was truncated mid-tag.
  */
 const TOOL_CALL_QUICK_RE =
-  /<\s*\/?\s*(?:tool_call|tool_result|function_calls?|function|tool_calls)\b/i;
+  /<\s*\/?\s*(?:tool_call|tool_result|function_calls?|function_response|function|tool_calls)\b/i;
 const TOOL_CALL_TAG_NAMES = new Set([
   "tool_call",
   "tool_result",
   "function_call",
   "function_calls",
+  "function_response",
   "function",
   "tool_calls",
 ]);
@@ -168,6 +169,82 @@ function isLikelyStandaloneFunctionToolCall(
   return idx < 0 || text[idx] === "\n" || text[idx] === "\r" || /[.!?:]/.test(text[idx]);
 }
 
+function isStandaloneOpeningTagLine(
+  text: string,
+  tagStart: number,
+  tag: ParsedToolCallTag,
+): boolean {
+  let idx = tagStart - 1;
+  while (idx >= 0 && (text[idx] === " " || text[idx] === "\t")) {
+    idx -= 1;
+  }
+  if (!(idx < 0 || text[idx] === "\n" || text[idx] === "\r")) {
+    return false;
+  }
+  let after = tag.end;
+  while (after < text.length && (text[after] === " " || text[after] === "\t")) {
+    after += 1;
+  }
+  return after >= text.length || text[after] === "\n" || text[after] === "\r";
+}
+
+function isOpeningTagFollowedByLineBreak(text: string, tag: ParsedToolCallTag): boolean {
+  let after = tag.end;
+  while (after < text.length && (text[after] === " " || text[after] === "\t")) {
+    after += 1;
+  }
+  return after >= text.length || text[after] === "\n" || text[after] === "\r";
+}
+
+function hasSameLineContentAfterOpeningTag(text: string, tag: ParsedToolCallTag): boolean {
+  let after = tag.end;
+  while (after < text.length && (text[after] === " " || text[after] === "\t")) {
+    after += 1;
+  }
+  return after < text.length && text[after] !== "\n" && text[after] !== "\r";
+}
+
+function isVisibleLineStart(text: string): boolean {
+  let idx = text.length - 1;
+  while (idx >= 0 && (text[idx] === " " || text[idx] === "\t")) {
+    idx -= 1;
+  }
+  return idx < 0 || text[idx] === "\n" || text[idx] === "\r";
+}
+
+function isAdjacentToStrippedToolCallBlock(
+  text: string,
+  tagStart: number,
+  lastStrippedBlockEnd: number | null,
+): boolean {
+  if (lastStrippedBlockEnd === null || lastStrippedBlockEnd > tagStart) {
+    return false;
+  }
+  for (let idx = lastStrippedBlockEnd; idx < tagStart; idx += 1) {
+    if (text[idx] !== " " && text[idx] !== "\t" && text[idx] !== "\n" && text[idx] !== "\r") {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findMatchingToolCallCloseIndex(text: string, start: number, tagName: string): number {
+  for (let idx = start; idx < text.length; idx += 1) {
+    if (text[idx] !== "<") {
+      continue;
+    }
+    const tag = parseToolCallTagAt(text, idx);
+    if (!tag) {
+      continue;
+    }
+    if (tag.isClose && tag.tagName === tagName && !tag.isTruncated) {
+      return idx;
+    }
+    idx = Math.max(idx, tag.end - 1);
+  }
+  return -1;
+}
+
 function parseToolCallTagAt(text: string, start: number): ParsedToolCallTag | null {
   if (text[start] !== "<") {
     return null;
@@ -236,6 +313,7 @@ export function stripToolCallXmlTags(
   let toolCallBlockNeedsQuoteBalance = false;
   let toolCallBlockStart = 0;
   let toolCallBlockTagName: string | null = null;
+  let lastStrippedToolCallBlockEnd: number | null = null;
   const visibleTagBalance = new Map<string, number>();
 
   for (let idx = 0; idx < text.length; idx += 1) {
@@ -271,6 +349,7 @@ export function stripToolCallXmlTags(
         continue;
       }
       if (tag.isSelfClosing) {
+        lastStrippedToolCallBlockEnd = tag.end;
         lastIndex = tag.end;
         idx = Math.max(idx, tag.end - 1);
         continue;
@@ -288,7 +367,26 @@ export function stripToolCallXmlTags(
           : null;
       const shouldStripStandaloneFunction =
         tag.tagName !== "function" || isLikelyStandaloneFunctionToolCall(text, idx, tag);
-      if (!tag.isClose && payloadKind && shouldStripStandaloneFunction) {
+      const functionResponseCloseStart =
+        tag.tagName === "function_response"
+          ? findMatchingToolCallCloseIndex(text, tag.end, tag.tagName)
+          : -1;
+      const shouldStripAdjacentResult =
+        isAdjacentToStrippedToolCallBlock(text, idx, lastStrippedToolCallBlockEnd) &&
+        (isOpeningTagFollowedByLineBreak(text, tag) ||
+          functionResponseCloseStart !== -1 ||
+          hasSameLineContentAfterOpeningTag(text, tag));
+      const shouldStripStandaloneResult =
+        tag.tagName === "function_response" &&
+        (isStandaloneOpeningTagLine(text, idx, tag) ||
+          shouldStripAdjacentResult ||
+          (functionResponseCloseStart !== -1 &&
+            isVisibleLineStart(result) &&
+            isOpeningTagFollowedByLineBreak(text, tag)));
+      if (
+        !tag.isClose &&
+        ((payloadKind && shouldStripStandaloneFunction) || shouldStripStandaloneResult)
+      ) {
         inToolCallBlock = true;
         toolCallBlockContentStart = tag.end;
         toolCallBlockNeedsQuoteBalance =
@@ -317,9 +415,13 @@ export function stripToolCallXmlTags(
       (!toolCallBlockNeedsQuoteBalance ||
         !endsInsideQuotedString(text, toolCallBlockContentStart, idx))
     ) {
+      const closedBlockTagName = toolCallBlockTagName;
       inToolCallBlock = false;
       toolCallBlockNeedsQuoteBalance = false;
       toolCallBlockTagName = null;
+      if (closedBlockTagName) {
+        lastStrippedToolCallBlockEnd = tag.end;
+      }
     }
 
     lastIndex = tag.end;

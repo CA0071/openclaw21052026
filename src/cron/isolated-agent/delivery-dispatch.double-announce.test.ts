@@ -407,7 +407,7 @@ describe("dispatchCronDelivery — double-announce guard", () => {
 
     expect(state.deliveryAttempted).toBe(true);
     expect(state.delivered).toBe(true);
-    const ttsCall = maybeApplyTtsToPayloadMock.mock.calls.at(0);
+    const ttsCall = maybeApplyTtsToPayloadMock.mock.calls[0];
     if (!ttsCall) {
       throw new Error("expected TTS payload call");
     }
@@ -470,6 +470,7 @@ describe("dispatchCronDelivery — double-announce guard", () => {
     expect(enqueueSystemEvent).toHaveBeenCalledWith("Morning briefing complete.", {
       sessionKey: "agent:main:main",
       contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::123456:",
+      forceSenderIsOwnerFalse: true,
       trusted: false,
     });
   });
