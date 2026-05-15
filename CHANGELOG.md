@@ -6,6 +6,8 @@ Docs: https://docs.openclaw.ai
 
 ### Changes
 
+- Gateway/sessions: let `sessions.resolve` return canonical session lineage with `includeLineage` so companion clients can discover rotated session families without parsing raw session rows. Fixes #79902. Thanks @100yenadmin.
+
 ### Fixes
 
 - Memory search: stop using chokidar write-stability polling for memory and QMD watchers so large Markdown extraPath trees no longer build up regular file descriptors; changed files now settle through the existing debounced sync queue. Fixes #77327 and #78224. (#81802) Thanks @frankekn, @loyur, and @JanPlessow.
