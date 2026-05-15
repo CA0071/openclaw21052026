@@ -5,8 +5,8 @@ set -euo pipefail
 mode="${1:-}"
 package_dir="${2:-}"
 
-if [[ "${mode}" != "--dry-run" && "${mode}" != "--pack-dry-run" && "${mode}" != "--publish" ]]; then
-  echo "usage: bash scripts/plugin-npm-publish.sh [--dry-run|--pack-dry-run|--publish] <package-dir>" >&2
+if [[ "${mode}" != "--dry-run" && "${mode}" != "--pack-dry-run" && "${mode}" != "--publish" && "${mode}" != "--publish-package" && "${mode}" != "--mirror-dist-tags" ]]; then
+  echo "usage: bash scripts/plugin-npm-publish.sh [--dry-run|--pack-dry-run|--publish|--publish-package|--mirror-dist-tags] <package-dir>" >&2
   exit 2
 fi
 
@@ -41,8 +41,9 @@ const auth = resolveNpmDistTagMirrorAuth({
   nodeAuthToken: process.env.NODE_AUTH_TOKEN,
   npmToken: process.env.NPM_TOKEN,
 });
+const publishMode = process.env.PUBLISH_MODE;
 const shouldRequireMirrorAuth = shouldRequireNpmDistTagMirrorAuth({
-  mode: process.env.PUBLISH_MODE === "--publish" ? "--publish" : "--dry-run",
+  mode: publishMode === "--publish" || publishMode === "--mirror-dist-tags" ? "--publish" : "--dry-run",
   mirrorDistTags: plan.mirrorDistTags,
   hasAuth: auth.hasAuth,
 });
@@ -103,35 +104,45 @@ publish_provenance="without provenance"
 if [[ " ${publish_cmd[*]} " == *" --provenance "* ]]; then
   publish_provenance="with provenance"
 fi
-if [[ -n "${publish_auth_token}" ]]; then
-  log "Publish auth: ${publish_auth_source} ${publish_provenance}"
-else
-  log "Publish auth: GitHub OIDC trusted publishing"
+if [[ "${mode}" != "--mirror-dist-tags" ]]; then
+  if [[ -n "${publish_auth_token}" ]]; then
+    log "Publish auth: ${publish_auth_source} ${publish_provenance}"
+  else
+    log "Publish auth: GitHub OIDC trusted publishing"
+  fi
 fi
 
 if [[ "${mirror_auth_requirement}" == "required" && -z "${mirror_auth_token}" ]]; then
   echo "npm dist-tag mirroring requires explicit npm auth via NODE_AUTH_TOKEN or NPM_TOKEN." >&2
-  echo "Refusing publish before npm latest/beta promotion can diverge." >&2
+  if [[ "${mode}" == "--mirror-dist-tags" ]]; then
+    echo "Refusing npm latest/beta promotion without npm auth." >&2
+  else
+    echo "Refusing publish before npm latest/beta promotion can diverge." >&2
+  fi
   exit 1
 fi
 
-if [[ "${mode}" == "--pack-dry-run" ]]; then
-  {
+if [[ "${mode}" != "--mirror-dist-tags" ]]; then
+  if [[ "${mode}" == "--pack-dry-run" ]]; then
+    {
+      printf 'Publish command:'
+      printf ' %q' "${publish_cmd[@]}"
+      printf '\n'
+    } >&2
+  else
     printf 'Publish command:'
     printf ' %q' "${publish_cmd[@]}"
     printf '\n'
-  } >&2
-else
-  printf 'Publish command:'
-  printf ' %q' "${publish_cmd[@]}"
-  printf '\n'
+  fi
 fi
 
 if [[ "${mode}" == "--dry-run" ]]; then
   exit 0
 fi
 
-build_package_runtime
+if [[ "${mode}" != "--mirror-dist-tags" ]]; then
+  build_package_runtime
+fi
 
 if [[ "${mode}" == "--pack-dry-run" ]]; then
   node scripts/lib/plugin-npm-package-manifest.mjs --run "${package_dir}" -- \
@@ -145,18 +156,20 @@ fi
   run_with_manifest_overlay() {
     node scripts/lib/plugin-npm-package-manifest.mjs --run "${package_dir}" -- "$@"
   }
-  publish_userconfig=""
-  if [[ -n "${publish_auth_token}" ]]; then
-    publish_userconfig="$(mktemp)"
-    cleanup_files+=("${publish_userconfig}")
-    chmod 0600 "${publish_userconfig}"
-    printf '%s\n' "//registry.npmjs.org/:_authToken=${publish_auth_token}" > "${publish_userconfig}"
-    NPM_CONFIG_USERCONFIG="${publish_userconfig}" run_with_manifest_overlay "${publish_cmd[@]}"
-  else
-    run_with_manifest_overlay "${publish_cmd[@]}"
-  fi
+  run_publish_with_manifest_overlay() {
+    if [[ "${OPENCLAW_NPM_PUBLISH_AUTH_MODE:-}" == "trusted-publisher" ]]; then
+      env -u NODE_AUTH_TOKEN -u NPM_TOKEN -u NPM_CONFIG_USERCONFIG \
+        node scripts/lib/plugin-npm-package-manifest.mjs --run "${package_dir}" -- "$@"
+    else
+      run_with_manifest_overlay "$@"
+    fi
+  }
+  mirror_dist_tags() {
+    if [[ -z "${mirror_dist_tags_csv}" ]]; then
+      log "Mirror dist-tags: <none>"
+      return
+    fi
 
-  if [[ -n "${mirror_dist_tags_csv}" ]]; then
     mirror_userconfig="$(mktemp)"
     cleanup_files+=("${mirror_userconfig}")
     chmod 0600 "${mirror_userconfig}"
@@ -174,5 +187,22 @@ fi
         echo "Warning: optional npm dist-tag mirror failed for ${package_name}@${package_version} -> ${dist_tag}; published package remains live." >&2
       fi
     done
+  }
+
+  if [[ "${mode}" != "--mirror-dist-tags" ]]; then
+    publish_userconfig=""
+    if [[ -n "${publish_auth_token}" ]]; then
+      publish_userconfig="$(mktemp)"
+      cleanup_files+=("${publish_userconfig}")
+      chmod 0600 "${publish_userconfig}"
+      printf '%s\n' "//registry.npmjs.org/:_authToken=${publish_auth_token}" > "${publish_userconfig}"
+      NPM_CONFIG_USERCONFIG="${publish_userconfig}" run_publish_with_manifest_overlay "${publish_cmd[@]}"
+    else
+      run_publish_with_manifest_overlay "${publish_cmd[@]}"
+    fi
+  fi
+
+  if [[ "${mode}" == "--publish" || "${mode}" == "--mirror-dist-tags" ]]; then
+    mirror_dist_tags
   fi
 )
