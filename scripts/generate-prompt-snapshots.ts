@@ -10,12 +10,7 @@ import {
 } from "../test/helpers/agents/happy-path-prompt-snapshots.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const oxfmtPath = path.resolve(
-  repoRoot,
-  "node_modules",
-  ".bin",
-  process.platform === "win32" ? "oxfmt.cmd" : "oxfmt",
-);
+const oxfmtPath = path.resolve(repoRoot, "node_modules", "oxfmt", "bin", "oxfmt");
 const execFileAsync = promisify(execFile);
 
 type PromptSnapshotFile = ReturnType<typeof createHappyPathPromptSnapshotFiles>[number];
@@ -45,7 +40,7 @@ async function formatSnapshotFiles(root: string, files: PromptSnapshotFile[]) {
   if (filePaths.length === 0) {
     return;
   }
-  await execFileAsync(oxfmtPath, ["--write", "--threads=1", ...filePaths], {
+  await execFileAsync(process.execPath, [oxfmtPath, "--write", "--threads=1", ...filePaths], {
     cwd: repoRoot,
   });
 }
@@ -73,7 +68,7 @@ async function listCommittedSnapshotArtifactPaths(root: string): Promise<string[
   }
   return committedEntries
     .filter((entry) => entry.endsWith(".md") || entry.endsWith(".json"))
-    .map((entry) => path.join(CODEX_RUNTIME_HAPPY_PATH_PROMPT_SNAPSHOT_DIR, entry));
+    .map((entry) => path.posix.join(CODEX_RUNTIME_HAPPY_PATH_PROMPT_SNAPSHOT_DIR, entry));
 }
 
 export async function deleteStalePromptSnapshotFiles(

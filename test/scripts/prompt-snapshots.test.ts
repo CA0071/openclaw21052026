@@ -52,7 +52,7 @@ describe("happy path prompt snapshots", () => {
     const committed = fs
       .readdirSync(CODEX_RUNTIME_HAPPY_PATH_PROMPT_SNAPSHOT_DIR)
       .filter((entry) => entry.endsWith(".md") || entry.endsWith(".json"))
-      .map((entry) => path.join(CODEX_RUNTIME_HAPPY_PATH_PROMPT_SNAPSHOT_DIR, entry));
+      .map((entry) => path.posix.join(CODEX_RUNTIME_HAPPY_PATH_PROMPT_SNAPSHOT_DIR, entry));
     expect(committed.toSorted()).toEqual([...expectedPaths].toSorted());
   });
 
@@ -61,14 +61,14 @@ describe("happy path prompt snapshots", () => {
     try {
       const snapshotDir = path.join(root, CODEX_RUNTIME_HAPPY_PATH_PROMPT_SNAPSHOT_DIR);
       fs.mkdirSync(snapshotDir, { recursive: true });
-      const stalePath = path.join(
+      const stalePath = path.posix.join(
         CODEX_RUNTIME_HAPPY_PATH_PROMPT_SNAPSHOT_DIR,
         "stale-snapshot.md",
       );
       fs.writeFileSync(path.join(root, stalePath), "stale\n");
 
       const deleted = await deleteStalePromptSnapshotFiles(root, [
-        { path: path.join(CODEX_RUNTIME_HAPPY_PATH_PROMPT_SNAPSHOT_DIR, "current.md") },
+        { path: path.posix.join(CODEX_RUNTIME_HAPPY_PATH_PROMPT_SNAPSHOT_DIR, "current.md") },
       ]);
 
       expect(deleted).toEqual([stalePath]);
