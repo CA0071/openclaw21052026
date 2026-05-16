@@ -56,11 +56,15 @@ type PreparedMatrixTarget = {
   threadId?: string;
 };
 type MatrixApprovalMetadataAction = {
+  kind: PendingApprovalView["actions"][number]["kind"];
   decision?: ExecApprovalReplyDecision;
   label: string;
   style: PendingApprovalView["actions"][number]["style"];
   command: string;
 };
+type MutablePluginApprovalActions = Array<
+  NonNullable<PluginApprovalRequest["request"]["actions"]>[number]
+>;
 type MatrixApprovalMetadataBase = {
   version: 1;
   type: "approval.request";
@@ -257,7 +261,8 @@ function buildMatrixApprovalMetadata(params: {
     metadata: params.view.metadata,
     allowedDecisions: Array.from(params.allowedDecisions),
     actions: params.view.actions.map((action) => ({
-      ...(action.decision ? { decision: action.decision } : {}),
+      kind: action.kind,
+      ...(action.kind === "decision" ? { decision: action.decision } : {}),
       label: action.label,
       style: action.style,
       command: action.command,
@@ -292,7 +297,7 @@ function buildMatrixApprovalMetadata(params: {
 }
 
 function listDecisionActions(view: PendingApprovalView): ExecApprovalReplyDecision[] {
-  return view.actions.flatMap((action) => (action.decision ? [action.decision] : []));
+  return view.actions.flatMap((action) => (action.kind === "decision" ? [action.decision] : []));
 }
 
 function listPluginApprovalActionDescriptors(
@@ -302,26 +307,32 @@ function listPluginApprovalActionDescriptors(
     return undefined;
   }
 
-  const actions: NonNullable<PluginApprovalRequest["request"]["actions"]> = view.actions.flatMap(
-    (action) => {
-      if (
-        (action.kind !== "command" && action.kind !== "decision") ||
-        !action.command.trim() ||
-        !action.label.trim()
-      ) {
-        return [];
-      }
-      return [
-        {
-          kind: action.kind,
-          label: action.label,
-          style: action.style,
-          command: action.command,
-          ...(action.decision ? { decision: action.decision } : {}),
-        },
-      ];
-    },
-  );
+  const actions: MutablePluginApprovalActions = [];
+  for (const action of view.actions) {
+    if (
+      (action.kind !== "command" && action.kind !== "decision") ||
+      !action.command.trim() ||
+      !action.label.trim()
+    ) {
+      continue;
+    }
+    if (action.kind === "command") {
+      actions.push({
+        kind: "command",
+        label: action.label,
+        style: action.style,
+        command: action.command,
+      });
+      continue;
+    }
+    actions.push({
+      kind: "decision",
+      label: action.label,
+      style: action.style,
+      command: action.command,
+      decision: action.decision,
+    });
+  }
   return actions.length > 0 ? actions : undefined;
 }
 

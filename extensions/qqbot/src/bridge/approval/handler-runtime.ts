@@ -48,13 +48,15 @@ type QQBotPendingPayload = {
 };
 
 function isExecRequest(request: ApprovalRequest): request is ExecApprovalRequest {
-  return "expiresAtMs" in request;
+  return "command" in request.request;
 }
 
 function listDecisionActions(
-  actions: readonly { decision?: ApprovalDecision }[],
+  actions: readonly { kind?: string; decision?: ApprovalDecision }[],
 ): ApprovalDecision[] {
-  return actions.flatMap((action) => (action.decision ? [action.decision] : []));
+  return actions.flatMap((action) =>
+    action.kind === "decision" && action.decision ? [action.decision] : [],
+  );
 }
 
 function resolveQQTarget(request: ApprovalRequest): { type: ChatScope; id: string } | null {

@@ -10,6 +10,7 @@ import {
   MAX_PLUGIN_APPROVAL_TIMEOUT_MS,
   expandPluginApprovalActionTemplates,
   resolvePluginApprovalRequestAllowedDecisions,
+  validatePluginApprovalActionTemplates,
 } from "../../infra/plugin-approvals.js";
 import { normalizeOptionalString } from "../../shared/string-coerce.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
@@ -28,6 +29,21 @@ import {
   isApprovalRecordVisibleToClient,
 } from "./approval-shared.js";
 import type { GatewayRequestHandlers } from "./types.js";
+
+function validateDecisionActionAvailability(params: {
+  actions?: readonly PluginApprovalActionTemplate[] | null;
+  allowedDecisions: readonly ExecApprovalDecision[];
+}): string | null {
+  if (!Array.isArray(params.actions)) {
+    return null;
+  }
+  for (const [index, action] of params.actions.entries()) {
+    if (action.kind === "decision" && !params.allowedDecisions.includes(action.decision)) {
+      return `actions[${index}] decision ${action.decision} is not in allowedDecisions`;
+    }
+  }
+  return null;
+}
 
 export function createPluginApprovalHandlers(
   manager: ExecApprovalManager<PluginApprovalRequestPayload>,
@@ -82,6 +98,24 @@ export function createPluginApprovalHandlers(
         twoPhase?: boolean;
         keepPendingWithoutRoute?: boolean;
       };
+      const actionTemplateError = Array.isArray(p.actions)
+        ? validatePluginApprovalActionTemplates(p.actions)
+        : null;
+      if (actionTemplateError) {
+        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, actionTemplateError));
+        return;
+      }
+      const allowedDecisions = resolvePluginApprovalRequestAllowedDecisions({
+        allowedDecisions: Array.isArray(p.allowedDecisions) ? p.allowedDecisions : null,
+      });
+      const decisionActionError = validateDecisionActionAvailability({
+        actions: p.actions,
+        allowedDecisions,
+      });
+      if (decisionActionError) {
+        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, decisionActionError));
+        return;
+      }
       const twoPhase = p.twoPhase === true;
       const timeoutMs = Math.min(
         typeof p.timeoutMs === "number" ? p.timeoutMs : DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
@@ -102,11 +136,7 @@ export function createPluginApprovalHandlers(
         toolName: p.toolName ?? null,
         toolCallId: p.toolCallId ?? null,
         ...(Array.isArray(p.allowedDecisions)
-          ? {
-              allowedDecisions: resolvePluginApprovalRequestAllowedDecisions({
-                allowedDecisions: p.allowedDecisions,
-              }),
-            }
+          ? { allowedDecisions }
           : {}),
         ...(Array.isArray(p.actions)
           ? { actions: expandPluginApprovalActionTemplates({ approvalId, actions: p.actions }) }

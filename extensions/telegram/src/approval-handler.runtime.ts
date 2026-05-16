@@ -63,7 +63,11 @@ function resolveHandlerContext(params: ChannelApprovalCapabilityHandlerContext):
 }
 
 function listDecisionActions(view: PendingApprovalView): ExecApprovalReplyDecision[] {
-  return view.actions.flatMap((action) => (action.decision ? [action.decision] : []));
+  return view.actions.flatMap((action) => (action.kind === "decision" ? [action.decision] : []));
+}
+
+function listNativeButtonActions(view: PendingApprovalView): PendingApprovalView["actions"] {
+  return view.actions.filter((action) => action.kind === "decision");
 }
 
 function buildPendingPayload(params: {
@@ -99,7 +103,9 @@ function buildPendingPayload(params: {
   return {
     text: payload.text ?? "",
     buttons: resolveTelegramInlineButtons({
-      presentation: buildApprovalPresentationFromActionDescriptors(params.view.actions),
+      presentation: buildApprovalPresentationFromActionDescriptors(
+        listNativeButtonActions(params.view),
+      ),
     }),
   };
 }

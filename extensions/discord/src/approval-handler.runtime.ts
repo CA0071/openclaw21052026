@@ -60,9 +60,10 @@ function isDecisionApprovalAction(
   action: ApprovalActionView,
 ): action is DecisionApprovalActionView {
   return (
-    action.decision === "allow-once" ||
-    action.decision === "allow-always" ||
-    action.decision === "deny"
+    action.kind === "decision" &&
+    (action.decision === "allow-once" ||
+      action.decision === "allow-always" ||
+      action.decision === "deny")
   );
 }
 
@@ -166,7 +167,7 @@ function createApprovalActionRow(view: PendingApprovalView): Row<Button> | undef
 
 function isCommandOnlyApprovalAction(action: ApprovalActionView): boolean {
   return (
-    (action.kind === "command" || action.decision == null) &&
+    action.kind === "command" &&
     typeof action.command === "string" &&
     action.command.trim().length > 0
   );

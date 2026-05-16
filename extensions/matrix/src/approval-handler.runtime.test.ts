@@ -89,12 +89,14 @@ function buildExecApprovalView(
     host: "gateway",
     actions: [
       {
+        kind: "decision",
         decision: "allow-once",
         label: "Allow Once",
         style: "success",
         command: "/approve req-1 allow-once",
       },
       {
+        kind: "decision",
         decision: "deny",
         label: "Deny",
         style: "danger",
@@ -122,6 +124,7 @@ function buildPluginApprovalView(
     severity: "critical",
     actions: [
       {
+        kind: "decision",
         decision: "allow-once",
         label: "Allow Once",
         style: "success",
@@ -277,6 +280,7 @@ describe("matrixApprovalNativeRuntime", () => {
       allowedDecisions: ["allow-once"],
       actions: [
         {
+          kind: "decision",
           decision: "allow-once",
           label: "Allow Once",
           style: "success",
@@ -319,11 +323,13 @@ describe("matrixApprovalNativeRuntime", () => {
     expect(pendingPayload.text).not.toContain("/approve <id>");
     expect(pendingPayload.extraContent[MATRIX_APPROVAL_METADATA_KEY].actions).toEqual([
       {
+        kind: "command",
         label: "Verify with World",
         style: "primary",
         command: "/agentkit approve plugin:req-1 allow-once",
       },
       {
+        kind: "decision",
         decision: "deny",
         label: "Deny",
         style: "danger",
@@ -479,6 +485,7 @@ describe("matrixApprovalNativeRuntime", () => {
     const view = buildExecApprovalView({
       actions: [
         {
+          kind: "decision",
           decision: "allow-once",
           label: "Allow Once",
           style: "success",

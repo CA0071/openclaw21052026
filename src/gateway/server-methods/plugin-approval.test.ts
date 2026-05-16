@@ -375,6 +375,55 @@ describe("createPluginApprovalHandlers", () => {
       expect(responseError(opts.respond as unknown as MockCallSource).code).toBeTypeOf("string");
     });
 
+    it("rejects command approval actions that carry approval decisions", async () => {
+      const handlers = createPluginApprovalHandlers(manager);
+      const opts = createMockOptions("plugin.approval.request", {
+        title: "T",
+        description: "D",
+        actions: [
+          {
+            kind: "command",
+            label: "Verify externally",
+            style: "primary",
+            decision: "allow-once",
+            commandTemplate: "/agentkit approve {id}",
+          },
+        ],
+      });
+
+      await handlers["plugin.approval.request"](opts);
+
+      expect(responseCall(opts.respond as unknown as MockCallSource).ok).toBe(false);
+      expect(responseError(opts.respond as unknown as MockCallSource).message).toContain(
+        "command actions must not include decision",
+      );
+    });
+
+    it("rejects decision approval actions outside allowed decisions", async () => {
+      const handlers = createPluginApprovalHandlers(manager);
+      const opts = createMockOptions("plugin.approval.request", {
+        title: "T",
+        description: "D",
+        allowedDecisions: ["deny"],
+        actions: [
+          {
+            kind: "decision",
+            label: "Allow once",
+            style: "primary",
+            decision: "allow-once",
+            commandTemplate: "/approve {id} allow-once",
+          },
+        ],
+      });
+
+      await handlers["plugin.approval.request"](opts);
+
+      expect(responseCall(opts.respond as unknown as MockCallSource).ok).toBe(false);
+      expect(responseError(opts.respond as unknown as MockCallSource).message).toContain(
+        "decision allow-once is not in allowedDecisions",
+      );
+    });
+
     it("generates plugin-prefixed IDs", async () => {
       const handlers = createPluginApprovalHandlers(manager);
       const respond = vi.fn();

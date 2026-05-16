@@ -4,20 +4,105 @@ import type { ExecApprovalDecision } from "./exec-approvals.js";
 export type PluginApprovalActionKind = "decision" | "command";
 export type PluginApprovalActionStyle = InteractiveButtonStyle;
 
-export type PluginApprovalActionTemplate = {
-  kind: PluginApprovalActionKind;
+export type PluginApprovalDecisionActionTemplate = {
+  kind: "decision";
   label: string;
   style: PluginApprovalActionStyle;
-  decision?: ExecApprovalDecision;
+  decision: ExecApprovalDecision;
   commandTemplate: string;
 };
 
-export type PluginApprovalActionDescriptor = Omit<
-  PluginApprovalActionTemplate,
+export type PluginApprovalCommandActionTemplate = {
+  kind: "command";
+  label: string;
+  style: PluginApprovalActionStyle;
+  commandTemplate: string;
+};
+
+export type PluginApprovalActionTemplate =
+  | PluginApprovalDecisionActionTemplate
+  | PluginApprovalCommandActionTemplate;
+
+export type PluginApprovalDecisionActionDescriptor = Omit<
+  PluginApprovalDecisionActionTemplate,
   "commandTemplate"
 > & {
   command: string;
 };
+
+export type PluginApprovalCommandActionDescriptor = Omit<
+  PluginApprovalCommandActionTemplate,
+  "commandTemplate"
+> & {
+  command: string;
+};
+
+export type PluginApprovalActionDescriptor =
+  | PluginApprovalDecisionActionDescriptor
+  | PluginApprovalCommandActionDescriptor;
+
+type PluginApprovalActionBase = {
+  kind: PluginApprovalActionKind;
+  label: string;
+  style: PluginApprovalActionStyle;
+};
+
+type NormalizedPluginApprovalActionTemplate =
+  | (PluginApprovalActionBase & {
+      kind: "decision";
+      decision: ExecApprovalDecision;
+      commandTemplate: string;
+    })
+  | (PluginApprovalActionBase & {
+      kind: "command";
+      commandTemplate: string;
+    });
+
+function isApprovalDecision(value: unknown): value is ExecApprovalDecision {
+  return value === "allow-once" || value === "allow-always" || value === "deny";
+}
+
+export function validatePluginApprovalActionTemplates(
+  actions: readonly PluginApprovalActionTemplate[],
+): string | null {
+  for (const [index, action] of actions.entries()) {
+    const decision = (action as { decision?: unknown }).decision;
+    if (action.kind === "command" && decision !== undefined) {
+      return `actions[${index}] command actions must not include decision`;
+    }
+    if (action.kind === "decision" && !isApprovalDecision(decision)) {
+      return `actions[${index}] decision actions must include a valid decision`;
+    }
+  }
+  return null;
+}
+
+function normalizePluginApprovalActionTemplate(
+  action: PluginApprovalActionTemplate,
+): NormalizedPluginApprovalActionTemplate | null {
+  const decision = (action as { decision?: unknown }).decision;
+  if (action.kind === "command" && decision !== undefined) {
+    return null;
+  }
+  if (action.kind === "command") {
+    return {
+      kind: "command",
+      label: action.label,
+      style: action.style,
+      commandTemplate: action.commandTemplate,
+    };
+  }
+  if (action.kind === "decision" && isApprovalDecision(decision)) {
+    return {
+      kind: "decision",
+      label: action.label,
+      style: action.style,
+      decision,
+      commandTemplate: action.commandTemplate,
+    };
+  }
+  return null;
+}
 
 export type PluginApprovalRequestPayload = {
   pluginId?: string | null;
@@ -100,18 +185,31 @@ export function expandPluginApprovalActionTemplates(params: {
   }
 
   const expanded: PluginApprovalActionDescriptor[] = [];
-  for (const action of params.actions) {
+  for (const rawAction of params.actions) {
+    const action = normalizePluginApprovalActionTemplate(rawAction);
+    if (!action) {
+      continue;
+    }
     const label = action.label.trim();
     const command = action.commandTemplate.replaceAll("{id}", params.approvalId).trim();
     if (!label || !command) {
       continue;
     }
+    if (action.kind === "decision") {
+      expanded.push({
+        kind: "decision",
+        label,
+        style: action.style,
+        decision: action.decision,
+        command,
+      });
+      continue;
+    }
     expanded.push({
-      kind: action.kind,
+      kind: "command",
       label,
       style: action.style,
       command,
-      ...(action.decision ? { decision: action.decision } : {}),
     });
   }
   return expanded.length > 0 ? expanded : undefined;
