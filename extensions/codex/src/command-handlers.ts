@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { MessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import type { PluginCommandContext, PluginCommandResult } from "openclaw/plugin-sdk/plugin-entry";
 import { CODEX_CONTROL_METHODS, type CodexControlMethod } from "./app-server/capabilities.js";
 import {
@@ -27,6 +28,10 @@ import {
   formatThreads,
   readString,
 } from "./command-formatters.js";
+import {
+  handleCodexPluginsSubcommand,
+  type CodexPluginsManagementIO,
+} from "./command-plugins-management.js";
 import {
   codexControlRequest,
   readCodexStatusProbes,
@@ -79,6 +84,7 @@ export type CodexCommandDeps = {
   stopCodexConversationTurn: typeof stopCodexConversationTurn;
   listCodexCliSessionsOnNode: ListCodexCliSessionsOnNodeFn;
   resolveCodexCliSessionForBindingOnNode: ResolveCodexCliSessionForBindingOnNodeFn;
+  codexPluginsManagementIo?: CodexPluginsManagementIO;
 };
 
 type CodexControlRequestFn = (
@@ -217,15 +223,271 @@ export function resetCodexDiagnosticsFeedbackStateForTests(): void {
   pendingCodexDiagnosticsConfirmationTokensByScope.clear();
 }
 
+/**
+ * No-arg `/codex` lands the user on a verb picker rather than silently running
+ * the default `status` subcommand. Mirrors the `/codex plugins` picker pattern:
+ * text fallback for every channel, a `MessagePresentation.buttons` block for any
+ * channel that renders blocks, and a Telegram-specific `inline_keyboard` payload
+ * that round-trips through the native-command callback path via the `tgcmd:`
+ * prefix. Verbs that take arguments (`resume`, `bind`, `steer`, `model`, `fast`,
+ * `permissions`, `compact`, `review`, `diagnostics`, `computer-use`) are
+ * intentionally omitted; they surface via `/codex help`.
+ */
+function buildCodexSubcommandPickerReply(): PluginCommandResult {
+  // Top-level Codex picker. Three buttons, focused on operations a daily user
+  // actually performs from chat:
+  //   - `plugins` opens the codex sub-plugin lifecycle sub-menu.
+  //   - `permissions` opens the codex sandbox-mode sub-menu.
+  //   - `account` is a leaf action that prints OpenAI auth info.
+  //
+  // Everything else (status, fast, help, models, stop) duplicates an OpenClaw
+  // top-level slash command and is dropped from the picker; users reach those
+  // via `/status`, `/fast`, etc. Power-user / debug verbs (threads, mcp,
+  // binding, detach, skills, computer-use status/install, resume/bind/steer/
+  // model/diagnostics/compact/review/add/remove) remain typeable; the text
+  // fallback below the buttons lists them. See OCI-020.
+  // 4 buttons in a 2x2 grid:
+  //   [plugins]      [permissions]
+  //   [account]      [help]
+  //
+  // - plugins, permissions: open sub-menus (in-place edit on Telegram).
+  // - account: leaf action, prints OpenAI auth account info.
+  // - help: leaf action, prints `buildHelp()` which lists every codex verb
+  //   (covers everything we hide from the picker).
+  //
+  // Note: `/codex help` is NOT a dupe of openclaw's `/help`. The latter lists
+  // openclaw's top-level slash commands; the former is codex-scoped and lists
+  // every codex verb (resume, bind, steer, model, threads, mcp, binding, etc.).
+  // Both are useful and complementary.
+  const verbs: Array<{ label: string; command: string }> = [
+    { label: "plugins", command: "/codex plugins menu" },
+    { label: "permissions", command: "/codex permissions menu" },
+    { label: "account", command: "/codex account" },
+    { label: "help", command: "/codex help" },
+  ];
+
+  const fallbackTextLines = [
+    "Codex commands. Pick a category or type:",
+    "",
+    ...verbs.map((v, i) => `  ${i + 1}. ${v.command}`),
+    "",
+    "Tap 'help' (or type /codex help) for the full list of typeable verbs",
+    "including threads, mcp, binding, detach, skills, resume, bind, steer,",
+    "model, diagnostics, compact, review, computer-use, plugins add/remove.",
+    "",
+    "Top-level shortcuts cover everyday operations: /status, /fast, /help, /stop, /models.",
+  ];
+
+  const presentation: MessagePresentation = {
+    title: "Codex commands",
+    blocks: [
+      { type: "text", text: "Pick a Codex subcommand:" },
+      {
+        type: "buttons",
+        buttons: verbs.map((v) => ({
+          label: v.label,
+          // Round-trips back as a chat message on channels that route button values that way.
+          value: v.command,
+        })),
+      },
+    ],
+  };
+
+  // On Telegram, navigation buttons (`plugins`, `permissions`) use the `cdx_*`
+  // callback prefix so the bot's callback_query handler can editMessageText in
+  // place. The `account` button is a leaf action and stays on `tgcmd:` so it
+  // fires as a real chat command and replies with the account info as a new
+  // message. Non-Telegram channels still get the slash command via
+  // `presentation.buttons[].value` above.
+  const telegramNavCallback: Record<string, string> = {
+    "/codex plugins menu": "cdx_plugins_menu",
+    "/codex permissions menu": "cdx_perm_menu",
+  };
+  // Layout: pair adjacent buttons into rows of two. With 3 buttons we get
+  // [plugins, permissions] on row 1 and [account] alone on row 2.
+  const telegramRows: Array<Array<{ text: string; callback_data: string }>> = [];
+  for (let i = 0; i < verbs.length; i += 2) {
+    const left = verbs[i];
+    const right = verbs[i + 1];
+    if (!left) {
+      continue;
+    }
+    const leftCb = telegramNavCallback[left.command] ?? `tgcmd:${left.command}`;
+    const row: Array<{ text: string; callback_data: string }> = [
+      { text: left.label, callback_data: leftCb },
+    ];
+    if (right) {
+      const rightCb = telegramNavCallback[right.command] ?? `tgcmd:${right.command}`;
+      row.push({ text: right.label, callback_data: rightCb });
+    }
+    telegramRows.push(row);
+  }
+
+  return {
+    text: fallbackTextLines.join("\n"),
+    presentation,
+    channelData: {
+      telegram: {
+        buttons: telegramRows,
+      },
+    },
+  };
+}
+
+/**
+ * Sub-picker rendered by `/codex fast menu`. Lets the user pick one of the three
+ * supported fast-mode arguments without typing them. Same `tgcmd:` callback_data
+ * pattern as the top-level picker so the reply path stays live on Telegram.
+ */
+function buildCodexFastMenuReply(): PluginCommandResult {
+  const modes = ["on", "off", "status"] as const;
+  const fallbackTextLines = [
+    "Codex fast mode. Pick one or type /codex fast <mode>:",
+    "",
+    ...modes.map((m, i) => `  ${i + 1}. /codex fast ${m}`),
+    "",
+    "Type '/codex' to go back to the main menu.",
+  ];
+  const presentation: MessagePresentation = {
+    title: "Codex fast mode",
+    blocks: [
+      { type: "text", text: "Pick a Codex fast mode:" },
+      {
+        type: "buttons",
+        buttons: [
+          ...modes.map((m) => ({ label: m, value: `/codex fast ${m}` })),
+          { label: "← back", value: "/codex" },
+        ],
+      },
+    ],
+  };
+  return {
+    text: fallbackTextLines.join("\n"),
+    presentation,
+    channelData: {
+      telegram: {
+        buttons: [
+          ...modes.map((m) => [{ text: m, callback_data: `tgcmd:/codex fast ${m}` }]),
+          [{ text: "← back", callback_data: "cdx_top" }],
+        ],
+      },
+    },
+  };
+}
+
+/**
+ * Sub-picker rendered by `/codex permissions menu`. Lets the user pick one of the
+ * three supported sandbox modes (default = the agent's configured default, yolo =
+ * danger-full-access, status = read current mode).
+ */
+function buildCodexPermissionsMenuReply(): PluginCommandResult {
+  const modes = ["default", "yolo", "status"] as const;
+  const fallbackTextLines = [
+    "Codex permissions. Pick one or type /codex permissions <mode>:",
+    "",
+    ...modes.map((m, i) => `  ${i + 1}. /codex permissions ${m}`),
+    "",
+    "Type '/codex' to go back to the main menu.",
+  ];
+  const presentation: MessagePresentation = {
+    title: "Codex permissions",
+    blocks: [
+      { type: "text", text: "Pick a Codex permissions mode:" },
+      {
+        type: "buttons",
+        buttons: [
+          ...modes.map((m) => ({ label: m, value: `/codex permissions ${m}` })),
+          { label: "← back", value: "/codex" },
+        ],
+      },
+    ],
+  };
+  return {
+    text: fallbackTextLines.join("\n"),
+    presentation,
+    channelData: {
+      telegram: {
+        buttons: [
+          ...modes.map((m) => [{ text: m, callback_data: `tgcmd:/codex permissions ${m}` }]),
+          [{ text: "← back", callback_data: "cdx_top" }],
+        ],
+      },
+    },
+  };
+}
+
+/**
+ * Sub-picker rendered by `/codex computer-use menu`. Lets the user pick the two
+ * actions that round-trip cleanly without flags (status = read current state,
+ * install = install the configured Computer Use plugin via app-server).
+ */
+function buildCodexComputerUseMenuReply(): PluginCommandResult {
+  const actions = ["status", "install"] as const;
+  const fallbackTextLines = [
+    "Codex computer-use. Pick one or type /codex computer-use <action>:",
+    "",
+    ...actions.map((a, i) => `  ${i + 1}. /codex computer-use ${a}`),
+    "",
+    "Flag-driven invocations (--source, --marketplace-path, --marketplace) are not in the picker. Type '/codex computer-use' or read '/codex help' for the full surface.",
+    "",
+    "Type '/codex plugins menu' to go back to the plugins menu.",
+  ];
+  // computer-use is presented under plugins in the picker tree, so back goes
+  // to the plugins menu (not the top-level /codex picker).
+  const presentation: MessagePresentation = {
+    title: "Codex computer-use",
+    blocks: [
+      { type: "text", text: "Pick a Codex computer-use action:" },
+      {
+        type: "buttons",
+        buttons: [
+          ...actions.map((a) => ({ label: a, value: `/codex computer-use ${a}` })),
+          { label: "← back", value: "/codex plugins menu" },
+        ],
+      },
+    ],
+  };
+  return {
+    text: fallbackTextLines.join("\n"),
+    presentation,
+    channelData: {
+      telegram: {
+        buttons: [
+          ...actions.map((a) => [{ text: a, callback_data: `tgcmd:/codex computer-use ${a}` }]),
+          [{ text: "← back", callback_data: "cdx_plugins_menu" }],
+        ],
+      },
+    },
+  };
+}
+
+function isMenuVerb(rest: string[]): boolean {
+  return rest.length === 1 && (rest[0] ?? "").trim().toLowerCase() === "menu";
+}
+
 export async function handleCodexSubcommand(
   ctx: PluginCommandContext,
   options: { pluginConfig?: unknown; deps?: Partial<CodexCommandDeps> },
 ): Promise<PluginCommandResult> {
   const deps: CodexCommandDeps = { ...defaultCodexCommandDeps, ...options.deps };
-  const [subcommand = "status", ...rest] = splitArgs(ctx.args);
-  const normalized = subcommand.toLowerCase();
+  const args = splitArgs(ctx.args);
+  if (args.length === 0) {
+    return buildCodexSubcommandPickerReply();
+  }
+  const [subcommand, ...rest] = args;
+  const normalized = (subcommand ?? "").toLowerCase();
   if (normalized === "help") {
     return { text: buildHelp() };
+  }
+  if (normalized === "plugins") {
+    if (!deps.codexPluginsManagementIo) {
+      return {
+        text:
+          "Codex sub-plugin management is not wired up (codexPluginsManagementIo dep is undefined). " +
+          "Edit ~/.openclaw/openclaw.json or use `openclaw config patch` until the runtime exposes the IO.",
+      };
+    }
+    return await handleCodexPluginsSubcommand(ctx, rest, deps.codexPluginsManagementIo);
   }
   if (normalized === "status") {
     if (rest.length > 0) {
@@ -284,9 +546,15 @@ export async function handleCodexSubcommand(
     return { text: await setConversationModel(deps, ctx, options.pluginConfig, rest) };
   }
   if (normalized === "fast") {
+    if (isMenuVerb(rest)) {
+      return buildCodexFastMenuReply();
+    }
     return { text: await setConversationFastMode(deps, ctx, options.pluginConfig, rest) };
   }
   if (normalized === "permissions") {
+    if (isMenuVerb(rest)) {
+      return buildCodexPermissionsMenuReply();
+    }
     return { text: await setConversationPermissions(deps, ctx, options.pluginConfig, rest) };
   }
   if (normalized === "compact") {
@@ -323,6 +591,9 @@ export async function handleCodexSubcommand(
     );
   }
   if (normalized === "computer-use" || normalized === "computeruse") {
+    if (isMenuVerb(rest)) {
+      return buildCodexComputerUseMenuReply();
+    }
     return {
       text: await handleComputerUseCommand(deps, options.pluginConfig, rest),
     };
