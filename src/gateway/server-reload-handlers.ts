@@ -305,7 +305,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
             continue;
           }
           params.logChannels.info(`stopping ${channel} channel before plugin reload`);
-          await params.stopChannel(channel);
+          await params.stopChannel(channel, undefined, { manual: false });
           channelsStoppedBeforePluginReload.add(channel);
         }
       };
