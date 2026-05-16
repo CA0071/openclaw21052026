@@ -72,29 +72,28 @@ func runConfigureRemote(_ args: [String]) {
     do {
         let opts = try ConfigureRemoteOptions.parse(args)
         if opts.help {
-            print("""
-            openclaw-mac configure-remote
+            print(
+                """
+                openclaw-mac configure-remote
 
-            Usage:
-              openclaw-mac configure-remote --ssh-target <user@host[:port]> [--local-port <port>]
-                                          [--remote-port <port>] [--token <token>] [--password <password>]
-                                          [--identity <path>] [--project-root <path>] [--cli-path <path>] [--json]
-              openclaw-mac configure-remote --direct-url <ws://host:port|wss://host> [--token <token>]
-                                          [--password <password>] [--project-root <path>] [--cli-path <path>] [--json]
+                Usage:
+                  openclaw-mac configure-remote --ssh-target <user@host[:port]> [--local-port <port>] [--remote-port <port>] [--token <token>] [--password <password>] [--identity <path>] [--project-root <path>] [--cli-path <path>] [--json]
+                  openclaw-mac configure-remote --direct-url <ws://host:port|wss://host> [--token <token>] [--password <password>] [--project-root <path>] [--cli-path <path>] [--json]
 
-            Options:
-              --ssh-target <t>    SSH target for the remote gateway host.
-              --direct-url <url>  Direct remote gateway URL; skips SSH tunneling.
-              --local-port <p>    Local tunnel port for the mac app/UI. Default: 18789.
-              --remote-port <p>   Gateway port on the remote host. Default: 18789.
-              --token <token>     Remote gateway token.
-              --password <pw>     Remote gateway password.
-              --identity <path>   SSH identity file.
-              --project-root <p>  Remote OpenClaw checkout for CLI commands.
-              --cli-path <path>   Remote openclaw executable or entrypoint.
-              --json              Emit JSON.
-              -h, --help          Show help.
-            """)
+                Options:
+                  --ssh-target <t>    SSH target for the remote gateway host.
+                  --direct-url <url>  Direct remote gateway URL; skips SSH tunneling.
+                  --local-port <p>    Local tunnel port for the mac app/UI. Default: 18789.
+                  --remote-port <p>   Gateway port on the remote host. Default: 18789.
+                  --token <token>     Remote gateway token.
+                  --password <pw>     Remote gateway password.
+                  --identity <path>   SSH identity file.
+                  --project-root <p>  Remote OpenClaw checkout for CLI commands.
+                  --cli-path <path>   Remote openclaw executable or entrypoint.
+                  --json              Emit JSON.
+                  -h, --help          Show help.
+                """
+            )
             return
         }
         let output = try configureRemote(opts)
@@ -161,12 +160,18 @@ private func configureSSHRemote(_ opts: ConfigureRemoteOptions) throws -> Config
         onboardingSkipped: true)
 }
 
-private func configureDirectRemote(_ opts: ConfigureRemoteOptions, directUrlRaw: String) throws -> ConfigureRemoteOutput {
+private func configureDirectRemote(
+    _ opts: ConfigureRemoteOptions,
+    directUrlRaw: String,
+) throws -> ConfigureRemoteOutput {
     guard let directURL = normalizeDirectURL(directUrlRaw) else {
         throw NSError(
             domain: "ConfigureRemote",
             code: 2,
-            userInfo: [NSLocalizedDescriptionKey: "Direct URL must be ws:// for private/Tailscale hosts or wss:// for remote hosts"])
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "Direct URL must be ws:// for private/Tailscale hosts or wss:// for remote hosts",
+            ])
     }
 
     let configURL = openClawConfigURL()
@@ -212,7 +217,7 @@ private func openClawConfigURL() -> URL {
 private func loadConfigRoot(from url: URL) throws -> [String: Any] {
     guard FileManager().isReadableFile(atPath: url.path) else { return [:] }
     let data = try Data(contentsOf: url)
-    return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    return try (JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
 }
 
 private func saveConfigRoot(_ root: [String: Any], to url: URL) throws {

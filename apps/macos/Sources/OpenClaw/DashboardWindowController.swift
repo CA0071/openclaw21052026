@@ -3,11 +3,15 @@ import Foundation
 import WebKit
 
 private final class DashboardWindowContentView: NSView {
-    override var mouseDownCanMoveWindow: Bool { true }
+    override var mouseDownCanMoveWindow: Bool {
+        true
+    }
 }
 
 private final class DashboardWindowDragRegionView: NSView {
-    override var mouseDownCanMoveWindow: Bool { true }
+    override var mouseDownCanMoveWindow: Bool {
+        true
+    }
 
     override func mouseDown(with event: NSEvent) {
         self.window?.performDrag(with: event)
@@ -262,7 +266,15 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
 
     static func shouldAllowNavigation(to url: URL, dashboardURL: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return true }
-        if scheme == "about" || scheme == "blob" || scheme == "data" { return true }
+        if scheme == "about" {
+            return true
+        }
+        if scheme == "blob" {
+            return true
+        }
+        if scheme == "data" {
+            return true
+        }
         guard scheme == "http" || scheme == "https" else { return false }
         return url.scheme?.lowercased() == dashboardURL.scheme?.lowercased() &&
             url.host?.lowercased() == dashboardURL.host?.lowercased() &&
@@ -324,8 +336,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         <body>
           <main>
             <h1>Dashboard unavailable</h1>
-            <p>\(Self.htmlEscape(message))</p>
-            <code>\(Self.htmlEscape(url.absoluteString))</code>
+            <p>\(htmlEscape(message))</p>
+            <code>\(htmlEscape(url.absoluteString))</code>
           </main>
         </body>
         </html>

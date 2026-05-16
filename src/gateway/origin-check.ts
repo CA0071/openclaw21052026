@@ -61,8 +61,14 @@ export function checkBrowserOrigin(params: {
   ) {
     return { ok: true, matchedBy: "host-header-fallback" };
   }
-  if (requestHost && parsedOrigin.host === requestHost && isTrustedSameOriginHost(requestHost)) {
-    return { ok: true, matchedBy: "private-same-origin" };
+  if (requestHost && parsedOrigin.host === requestHost) {
+    const requestHostname = resolveHostName(requestHost);
+    if (requestHostname && isLoopbackHost(requestHostname) && params.isLocalClient !== true) {
+      return { ok: false, reason: "origin not allowed" };
+    }
+    if (isTrustedSameOriginHost(requestHost)) {
+      return { ok: true, matchedBy: "private-same-origin" };
+    }
   }
 
   // Dev fallback only for genuinely local socket clients, not Host-header claims.
