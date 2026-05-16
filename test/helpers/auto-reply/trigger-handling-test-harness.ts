@@ -76,6 +76,8 @@ vi.doMock("../../../src/agents/pi-embedded-runner/runs.js", () => ({
       : undefined,
   queueEmbeddedPiMessageWithOutcome: (sessionId: string, text: string, options?: unknown) =>
     piEmbeddedMocks.queueEmbeddedPiMessageWithOutcome(sessionId, text, options),
+  resolveActiveEmbeddedRunSessionId: (...args: unknown[]) =>
+    piEmbeddedMocks.resolveActiveEmbeddedRunSessionId(...args),
 }));
 
 const providerUsageMocks = vi.hoisted(() => ({
@@ -354,7 +356,8 @@ export async function expectInlineCommandHandledAndStripped(params: {
   expect(blockReplies.length).toBe(1);
   expect(blockReplies[0]?.text).toContain(params.blockReplyContains);
   expect(runEmbeddedPiAgentMock).toHaveBeenCalled();
-  const prompt = runEmbeddedPiAgentMock.mock.calls.at(-1)?.[0]?.prompt ?? "";
+  const lastCall = runEmbeddedPiAgentMock.mock.calls[runEmbeddedPiAgentMock.mock.calls.length - 1];
+  const prompt = lastCall?.[0]?.prompt ?? "";
   expect(prompt).not.toContain(params.stripToken);
   expect(text).toBe("ok");
 }
