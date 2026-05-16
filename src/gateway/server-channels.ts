@@ -183,19 +183,37 @@ type ChannelManagerOptions = {
   startupTrace?: GatewayStartupTrace;
 };
 
-type StartChannelOptions = {
+export type StartChannelOptions = {
+  /**
+   * Include accounts that the manager already knows about in addition to the
+   * plugin's current account listing.
+   *
+   * Channel hot-reload uses this as a safety net for externally-managed
+   * account stores. Some channel plugins refresh their on-disk account index
+   * asynchronously during login; the Gateway must not tear down an already
+   * running account just because the freshly-loaded plugin account list only
+   * exposes the account that triggered the reload.
+   */
+  includeKnownAccounts?: boolean;
+};
+
+type StartChannelInternalOptions = StartChannelOptions & {
   preserveRestartAttempts?: boolean;
   preserveManualStop?: boolean;
 };
 
-type StopChannelOptions = {
+export type StopChannelOptions = {
   manual?: boolean;
 };
 
 export type ChannelManager = {
   getRuntimeSnapshot: () => ChannelRuntimeSnapshot;
   startChannels: () => Promise<void>;
-  startChannel: (channel: ChannelId, accountId?: string) => Promise<void>;
+  startChannel: (
+    channel: ChannelId,
+    accountId?: string,
+    opts?: StartChannelOptions,
+  ) => Promise<void>;
   stopChannel: (channel: ChannelId, accountId?: string, opts?: StopChannelOptions) => Promise<void>;
   markChannelLoggedOut: (channelId: ChannelId, cleared: boolean, accountId?: string) => void;
   isManuallyStopped: (channelId: ChannelId, accountId: string) => boolean;
@@ -220,6 +238,8 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
   const restartAttempts = new Map<string, number>();
   // Tracks accounts that were manually stopped so we don't auto-restart them.
   const manuallyStopped = new Set<string>();
+  // Tracks stop/restart handoffs where the caller owns the restart, such as hot reload.
+  const restartDeferredToCaller = new Set<string>();
   const recoveryStopTimedOut = new Set<string>();
 
   const restartKey = (channelId: ChannelId, accountId: string) => `${channelId}:${accountId}`;
@@ -336,6 +356,20 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     return startupTrace ? startupTrace.measure(name, run) : await run();
   };
 
+  const listKnownLiveAccountIds = (store: ChannelRuntimeStore): string[] => {
+    const known = new Set<string>([
+      ...store.aborts.keys(),
+      ...store.starting.keys(),
+      ...store.tasks.keys(),
+    ]);
+    for (const [id, snapshot] of store.runtimes.entries()) {
+      if (snapshot.running || snapshot.restartPending || snapshot.connected) {
+        known.add(id);
+      }
+    }
+    return [...known];
+  };
+
   const evictStaleChannelAccountState = (
     channelId: ChannelId,
     store: ChannelRuntimeStore,
@@ -354,28 +388,37 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       store.runtimes.delete(id);
       restartAttempts.delete(restartKey(channelId, id));
       manuallyStopped.delete(restartKey(channelId, id));
+      restartDeferredToCaller.delete(restartKey(channelId, id));
     }
   };
 
   const startChannelInternal = async (
     channelId: ChannelId,
     accountId?: string,
-    opts: StartChannelOptions = {},
+    opts: StartChannelInternalOptions = {},
   ) => {
     const plugin = getChannelPlugin(channelId);
     const startAccount = plugin?.gateway?.startAccount;
     if (!startAccount) {
       return;
     }
-    const { preserveRestartAttempts = false, preserveManualStop = false } = opts;
+    const {
+      includeKnownAccounts = false,
+      preserveRestartAttempts = false,
+      preserveManualStop = false,
+    } = opts;
     const cfg = getRuntimeConfig();
     resetDirectoryCache({ channel: channelId, accountId });
     const store = getStore(channelId);
-    const accountIds = accountId
+    const listedAccountIds = accountId
       ? [accountId]
       : await measureStartup(`channels.${channelId}.list-accounts`, () =>
           plugin.config.listAccountIds(cfg),
         );
+    const accountIds =
+      accountId || !includeKnownAccounts
+        ? listedAccountIds
+        : Array.from(new Set([...listedAccountIds, ...listKnownLiveAccountIds(store)]));
     if (!accountId) {
       evictStaleChannelAccountState(channelId, store, accountIds);
     }
@@ -428,6 +471,8 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         };
 
         try {
+          const rKey = restartKey(channelId, id);
+          restartDeferredToCaller.delete(rKey);
           const account = plugin.config.resolveAccount(cfg, id);
           const enabled = plugin.config.isEnabled
             ? plugin.config.isEnabled(account, cfg)
@@ -462,7 +507,6 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             return;
           }
 
-          const rKey = restartKey(channelId, id);
           if (!preserveManualStop) {
             manuallyStopped.delete(rKey);
           }
@@ -550,7 +594,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
               });
             })
             .then(async () => {
-              if (manuallyStopped.has(rKey)) {
+              if (manuallyStopped.has(rKey) || restartDeferredToCaller.has(rKey)) {
                 return;
               }
               const attempt = (restartAttempts.get(rKey) ?? 0) + 1;
@@ -647,8 +691,12 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     }
   };
 
-  const startChannel = async (channelId: ChannelId, accountId?: string) => {
-    await startChannelInternal(channelId, accountId);
+  const startChannel = async (
+    channelId: ChannelId,
+    accountId?: string,
+    opts: StartChannelOptions = {},
+  ) => {
+    await startChannelInternal(channelId, accountId, opts);
   };
 
   const stopChannel = async (
@@ -665,9 +713,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     }
     const cfg = getRuntimeConfig();
     const knownIds = new Set<string>([
-      ...store.aborts.keys(),
-      ...store.starting.keys(),
-      ...store.tasks.keys(),
+      ...listKnownLiveAccountIds(store),
       ...(plugin ? plugin.config.listAccountIds(cfg) : []),
     ]);
     if (accountId) {
@@ -685,6 +731,9 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         const rKey = restartKey(channelId, id);
         if (manual) {
           manuallyStopped.add(rKey);
+          restartDeferredToCaller.delete(rKey);
+        } else {
+          restartDeferredToCaller.add(rKey);
         }
         abort?.abort();
         const log = ensureChannelLog(channelId);
@@ -717,6 +766,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
             lastError: `channel stop timed out after ${CHANNEL_STOP_ABORT_TIMEOUT_MS}ms`,
           });
           if (!manual) {
+            restartDeferredToCaller.delete(rKey);
             recoveryStopTimedOut.add(rKey);
           }
           return;
@@ -727,7 +777,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         setRuntime(channelId, id, {
           accountId: id,
           running: false,
-          restartPending: false,
+          restartPending: !manual,
           lastStopAt: Date.now(),
         });
       }),
@@ -780,7 +830,9 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
     const channelAccounts: ChannelRuntimeSnapshot["channelAccounts"] = {};
     for (const plugin of listChannelPlugins()) {
       const store = getStore(plugin.id);
-      const accountIds = plugin.config.listAccountIds(cfg);
+      const accountIds = Array.from(
+        new Set([...plugin.config.listAccountIds(cfg), ...listKnownLiveAccountIds(store)]),
+      );
       const defaultAccountId = resolveChannelDefaultAccountId({
         plugin,
         cfg,
