@@ -27,7 +27,7 @@ import {
   validateConfigObjectRawWithPlugins,
 } from "../config/validation.js";
 import { SecretProviderSchema } from "../config/zod-schema.core.js";
-import { danger, info, success } from "../globals.js";
+import { danger, info, success, warn } from "../globals.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import {
@@ -729,6 +729,75 @@ function pathEquals(path: PathSegment[], expected: PathSegment[]): boolean {
   return (
     path.length === expected.length && path.every((segment, index) => segment === expected[index])
   );
+}
+
+/**
+ * Returns true when the given dot-path targets a model ref config key.
+ * Exported for testing.
+ */
+export function detectModelConfigPath(raw: string): boolean {
+  const path = parsePath(raw);
+  return isModelConfigPath(path);
+}
+
+function isModelConfigPath(path: PathSegment[]): boolean {
+  // agents.defaults.model or agents.defaults.model.primary
+  if (
+    pathEquals(path, ["agents", "defaults", "model"]) ||
+    pathEquals(path, ["agents", "defaults", "model", "primary"])
+  ) {
+    return true;
+  }
+  // agents.list.<index>.model (when value is a string model ref)
+  if (path.length === 4 && path[0] === "agents" && path[1] === "list" && path[3] === "model") {
+    return true;
+  }
+  return false;
+}
+
+async function warnIfModelNotInCatalog(
+  value: unknown,
+  runtime: RuntimeEnv = defaultRuntime,
+): Promise<void> {
+  if (typeof value !== "string" || !value.trim()) {
+    return;
+  }
+  try {
+    const { parseModelRef } = await import("../agents/model-selection.js");
+    const { loadModelCatalog } = await import("../agents/model-catalog.js");
+    const { DEFAULT_PROVIDER } = await import("../agents/defaults.js");
+    const { splitTrailingAuthProfile } = await import("../agents/model-ref-profile.js");
+    const ref = parseModelRef(value, DEFAULT_PROVIDER);
+    if (!ref) {
+      runtime.error(
+        warn(
+          `Warning: could not parse model ref "${value}". ` +
+            `Run ${formatCliCommand("openclaw models list")} to see available models.`,
+        ),
+      );
+      return;
+    }
+    const { findModelInCatalog } = await import("../agents/model-catalog.js");
+    const catalog = await loadModelCatalog();
+    // If catalog load degraded (transient failure), skip the warning to avoid false positives.
+    if (catalog.length === 0) {
+      return;
+    }
+    // Strip trailing @profile auth suffix (e.g. "gpt-5@work" -> "gpt-5") before lookup.
+    const { model: modelWithoutProfile } = splitTrailingAuthProfile(ref.model);
+    const found = !!findModelInCatalog(catalog, ref.provider, modelWithoutProfile);
+    const modelKey = `${ref.provider}/${modelWithoutProfile}`;
+    if (!found) {
+      runtime.error(
+        warn(
+          `Warning: model "${modelKey}" not found in the model catalog. ` +
+            `Run ${formatCliCommand("openclaw models list")} to see available models.`,
+        ),
+      );
+    }
+  } catch {
+    // Catalog loading can fail in some environments; don't block config set.
+  }
 }
 
 function pruneInactiveGatewayAuthCredentials(params: {
@@ -1700,6 +1769,13 @@ async function runConfigOperations(params: {
       setAtPath(next, operation.setPath, operation.value, {
         numericObjectKeys: params.successMode === "patch",
       });
+    }
+  }
+  if (params.successMode === "set") {
+    for (const operation of operations) {
+      if (isModelConfigPath(operation.requestedPath)) {
+        await warnIfModelNotInCatalog(operation.value, runtime);
+      }
     }
   }
   const removedGatewayAuthPaths = pruneInactiveGatewayAuthCredentials({
