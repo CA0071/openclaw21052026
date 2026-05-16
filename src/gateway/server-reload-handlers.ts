@@ -28,6 +28,7 @@ import type { ChannelHealthMonitor } from "./channel-health-monitor.js";
 import type { ChannelKind } from "./config-reload-plan.js";
 import { startGatewayConfigReloader, type GatewayReloadPlan } from "./config-reload.js";
 import { resolveHooksConfig } from "./hooks.js";
+import type { StartChannelOptions, StopChannelOptions } from "./server-channels.js";
 import { buildGatewayCronService, type GatewayCronState } from "./server-cron.js";
 import { applyGatewayLaneConcurrency } from "./server-lanes.js";
 import { markGatewayModelCatalogStaleForReload } from "./server-model-catalog.js";
@@ -101,8 +102,12 @@ type GatewayReloadHandlerParams = {
   broadcast: (event: string, payload: unknown, opts?: { dropIfSlow?: boolean }) => void;
   getState: () => GatewayHotReloadState;
   setState: (state: GatewayHotReloadState) => void;
-  startChannel: (name: ChannelKind) => Promise<void>;
-  stopChannel: (name: ChannelKind) => Promise<void>;
+  startChannel: (
+    name: ChannelKind,
+    accountId?: string,
+    opts?: StartChannelOptions,
+  ) => Promise<void>;
+  stopChannel: (name: ChannelKind, accountId?: string, opts?: StopChannelOptions) => Promise<void>;
   stopPostReadySidecars?: () => void;
   reloadPlugins: (params: {
     nextConfig: OpenClawConfig;
@@ -300,7 +305,7 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
             continue;
           }
           params.logChannels.info(`stopping ${channel} channel before plugin reload`);
-          await params.stopChannel(channel);
+          await params.stopChannel(channel, undefined, { manual: false });
           channelsStoppedBeforePluginReload.add(channel);
         }
       };
@@ -391,9 +396,9 @@ export function createGatewayReloadHandlers(params: GatewayReloadHandlerParams) 
           }
           params.logChannels.info(`restarting ${name} channel`);
           if (!channelsStoppedBeforePluginReload.has(name)) {
-            await params.stopChannel(name);
+            await params.stopChannel(name, undefined, { manual: false });
           }
-          await params.startChannel(name);
+          await params.startChannel(name, undefined, { includeKnownAccounts: true });
         };
         for (const channel of channelsToRestart) {
           await restartChannel(channel);
