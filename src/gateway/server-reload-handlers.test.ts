@@ -736,10 +736,10 @@ describe("gateway plugin hot reload handlers", () => {
     try {
       await applyHotReload(
         {
-          changedPaths: ["plugins.openclaw-weixin.enabled"],
+          changedPaths: ["plugins.entries.openclaw-weixin.enabled"],
           restartGateway: false,
           restartReasons: [],
-          hotReasons: ["plugins.openclaw-weixin.enabled"],
+          hotReasons: ["plugins.entries.openclaw-weixin.enabled"],
           reloadHooks: false,
           restartGmailWatcher: false,
           restartCron: false,
@@ -750,7 +750,7 @@ describe("gateway plugin hot reload handlers", () => {
           disposeMcpRuntimes: false,
           noopPaths: [],
         },
-        { plugins: { "openclaw-weixin": { enabled: true } } },
+        { plugins: { entries: { "openclaw-weixin": { enabled: true } } } },
       );
     } finally {
       if (previousSkipChannels === undefined) {
