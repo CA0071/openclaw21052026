@@ -101,7 +101,7 @@ export async function handleAssistantFailover(params: {
     const timeoutFailure = params.timedOut || params.idleTimedOut;
     const failureReason = timeoutFailure ? "timeout" : params.assistantProfileFailureReason;
     const markFailedProfile = async () => {
-      if (!failedProfileId || !failureReason || failureReason === "timeout") {
+      if (!failureReason || failureReason === "timeout") {
         return;
       }
       try {
