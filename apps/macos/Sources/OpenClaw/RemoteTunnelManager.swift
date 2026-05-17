@@ -86,8 +86,8 @@ actor RemoteTunnelManager {
     private func installCreatedTunnel(
         _ tunnel: RemotePortTunnel,
         token: UUID,
-        fallbackPort: UInt16,
-    ) async throws -> UInt16 {
+        fallbackPort: UInt16) async throws -> UInt16
+    {
         if self.createInFlight?.token == token {
             self.createInFlight = nil
         }

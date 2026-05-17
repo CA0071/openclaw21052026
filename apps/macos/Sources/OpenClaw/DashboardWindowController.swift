@@ -336,8 +336,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         <body>
           <main>
             <h1>Dashboard unavailable</h1>
-            <p>\(htmlEscape(message))</p>
-            <code>\(htmlEscape(url.absoluteString))</code>
+            <p>\(self.htmlEscape(message))</p>
+            <code>\(self.htmlEscape(url.absoluteString))</code>
           </main>
         </body>
         </html>
