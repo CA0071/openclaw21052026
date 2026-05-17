@@ -655,9 +655,7 @@ describe("runCodexAppServerAttempt", () => {
     };
 
     expect(
-      __testing
-        .filterCodexDynamicTools(tools, {}, privateQaCodexEnv)
-        .map((tool) => tool.name),
+      __testing.filterCodexDynamicTools(tools, {}, privateQaCodexEnv).map((tool) => tool.name),
     ).toEqual(["read", "write", "image_generate", "message"]);
     expect(__testing.resolveCodexDynamicToolsLoading({}, privateQaCodexEnv)).toBe("direct");
   });
