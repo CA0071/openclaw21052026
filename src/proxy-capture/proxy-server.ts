@@ -9,6 +9,44 @@ import type { DebugProxySettings } from "./env.js";
 import { getDebugProxyCaptureStore } from "./store.sqlite.js";
 
 const TRUTHY_ENV = new Set(["1", "true", "yes", "on"]);
+
+// Header redaction for captured traffic — mirrors the logic in runtime.ts
+// to prevent API keys and auth tokens from being stored in capture events.
+const SENSITIVE_HEADER_NAMES = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "set-cookie",
+  "x-api-key",
+  "api-key",
+  "apikey",
+  "x-auth-token",
+  "auth-token",
+  "x-access-token",
+  "access-token",
+]);
+const SENSITIVE_HEADER_FRAGMENTS = [
+  "api-key",
+  "apikey",
+  "token",
+  "secret",
+  "password",
+  "credential",
+];
+
+function redactHeaders(
+  headers: Record<string, string | string[] | undefined>,
+): Record<string, string | string[] | undefined> {
+  const redacted: Record<string, string | string[] | undefined> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    const isSensitive =
+      SENSITIVE_HEADER_NAMES.has(lower) ||
+      SENSITIVE_HEADER_FRAGMENTS.some((f) => lower.includes(f));
+    redacted[name] = isSensitive ? "[REDACTED]" : value;
+  }
+  return redacted;
+}
 const DEBUG_PROXY_DIRECT_CONNECT_OVERRIDE =
   "OPENCLAW_DEBUG_PROXY_ALLOW_DIRECT_CONNECT_WITH_MANAGED_PROXY";
 
@@ -166,7 +204,7 @@ export async function startDebugProxyServer(params: {
       method: req.method,
       host: target.host,
       path: `${target.pathname}${target.search}`,
-      headersJson: JSON.stringify(req.headers),
+      headersJson: JSON.stringify(redactHeaders(req.headers)),
       dataText: body.subarray(0, 8192).toString("utf8"),
     });
     const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(
@@ -197,7 +235,9 @@ export async function startDebugProxyServer(params: {
             host: target.host,
             path: `${target.pathname}${target.search}`,
             status: upstreamRes.statusCode ?? undefined,
-            headersJson: JSON.stringify(upstreamRes.headers),
+            headersJson: JSON.stringify(
+              redactHeaders(upstreamRes.headers as Record<string, string | string[] | undefined>),
+            ),
             dataText: responseBody.subarray(0, 8192).toString("utf8"),
           });
           res.end();
@@ -265,7 +305,7 @@ export async function startDebugProxyServer(params: {
       flowId,
       host: hostname,
       path: req.url ?? "",
-      headersJson: JSON.stringify(req.headers),
+      headersJson: JSON.stringify(redactHeaders(req.headers)),
     });
     try {
       assertDebugProxyDirectUpstreamAllowed();
