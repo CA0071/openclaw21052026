@@ -1,4 +1,7 @@
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
+
+const log = createSubsystemLogger("agents/subagent-registry-completion");
 import type { SubagentRunOutcome } from "./subagent-announce-output.js";
 import {
   SUBAGENT_ENDED_OUTCOME_ERROR,
@@ -113,7 +116,8 @@ export async function emitSubagentEndedHookOnce(params: {
     params.entry.endedHookEmittedAt = Date.now();
     params.persist();
     return true;
-  } catch {
+  } catch (err) {
+    log.warn("emitSubagentEndedHookOnce failed", { err });
     return false;
   } finally {
     params.inFlightRunIds.delete(runId);
