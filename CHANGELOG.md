@@ -433,6 +433,7 @@ Docs: https://docs.openclaw.ai
 
 ### Changes
 
+- TUI: fetch the startup conversation summary from current-agent sessions only and avoid inserting duplicate summaries after Gateway reconnects. Fixes #71719. Thanks @MertBasar0.
 - Channels/SDK: add normalized command turn facts to channel turn construction and expose command-turn helpers for plugin inbound contexts.
 - Agents/config: support per-agent bootstrap profile overrides for `contextInjection`, `bootstrapMaxChars`, and `bootstrapTotalMaxChars`, inheriting from `agents.defaults` when omitted. Fixes #69966. Thanks @BunsDev.
 - Dependencies: route root ambient Node proxy agents through `@openclaw/proxyline` and drop root `proxy-agent`, `https-proxy-agent`, and `minimatch` dependencies.
