@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { compileSafeRegex } from "../security/safe-regex.js";
 import { normalizeLowercaseStringOrEmpty } from "../shared/string-coerce.js";
 import { matchesExecAllowlistPattern } from "./exec-allowlist-pattern.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
@@ -320,7 +321,10 @@ function matchArgPattern(argPattern: string, argv: string[], platform?: string |
         : argsSlice.join(sep) + sep // trailing sentinel to match pattern format
       : argsSlice.join(sep);
   try {
-    const regex = new RegExp(argPattern);
+    const regex = compileSafeRegex(argPattern);
+    if (!regex) {
+      return false;
+    }
     if (regex.test(argsString)) {
       return true;
     }
