@@ -573,14 +573,19 @@ function createApprovalHandlers<
         if (!entry) {
           return;
         }
-        pending.delete(requestId);
         await deliverToTargets({
           cfg,
           targets: entry.targets,
           buildPayload: () => ({ text: params.strategy.buildExpiredText(request) }),
           deliver: params.deliver,
         });
-      })();
+        pending.delete(requestId);
+      })().catch((err) => {
+        pending.delete(requestId);
+        log.error(
+          `exec approvals: failed to deliver expiry notification for ${requestId}: ${String(err)}`,
+        );
+      });
     }, expiresInMs);
     timeoutId.unref?.();
 
