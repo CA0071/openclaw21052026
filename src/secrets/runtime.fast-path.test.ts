@@ -338,4 +338,44 @@ describe("secrets runtime fast path", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("populates diagnostics on startup-only fast-path snapshots", async () => {
+    const { prepareSecretsRuntimeFastPathSnapshot } = await import("./runtime-fast-path.js");
+    const root = mkdtempSync(path.join(tmpdir(), "openclaw-runtime-fast-path-diagnostics-"));
+    const env: NodeJS.ProcessEnv = {
+      HOME: root,
+      OPENCLAW_STATE_DIR: root,
+    };
+    const agentDir = path.join(root, "custom-agent");
+    mkdirSync(agentDir, { recursive: true });
+
+    try {
+      const fastPath = prepareSecretsRuntimeFastPathSnapshot({
+        config: asConfig({
+          agents: {
+            list: [{ id: "default", agentDir }],
+          },
+        }),
+        env,
+      });
+
+      expect(fastPath).not.toBeNull();
+      expect(fastPath!.snapshot.diagnostics.prepare).toMatchObject({
+        candidateAgentDirCount: 1,
+        authStoreCount: 1,
+        assignmentCount: 0,
+        warningCount: 0,
+        hasWebTools: false,
+        webSearchProviderSource: "none",
+        webFetchProviderSource: "none",
+        webSearchProviderCount: 0,
+        webFetchProviderCount: 0,
+        webDiagnosticCount: 0,
+      });
+      expect(fastPath!.snapshot.diagnostics.prepare.totalMs).toBeGreaterThanOrEqual(0);
+      expect(fastPath!.snapshot.diagnostics.prepare.fastPathCheckMs).toBeGreaterThanOrEqual(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

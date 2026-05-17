@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import type {
@@ -408,6 +411,68 @@ describe("runtime web tools resolution", () => {
   afterEach(() => {
     restoreResolveSecretRefValuesSpy?.();
     restoreResolveSecretRefValuesSpy = undefined;
+  });
+
+  it("hashes provider ids in secrets diagnostics timeline spans", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "openclaw-web-tools-diagnostics-"));
+    try {
+      const timelinePath = path.join(root, "timeline.jsonl");
+      const { metadata } = await runRuntimeWebTools({
+        config: asConfig({
+          tools: {
+            web: {
+              search: { provider: "brave" },
+              fetch: { provider: "firecrawl" },
+            },
+          },
+          plugins: {
+            entries: {
+              brave: {
+                config: {
+                  webSearch: { apiKey: "brave-key" },
+                },
+              },
+              firecrawl: {
+                config: {
+                  webFetch: { apiKey: "firecrawl-key" },
+                },
+              },
+            },
+          },
+        }),
+        env: {
+          OPENCLAW_DIAGNOSTICS: "1",
+          OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timelinePath,
+        },
+      });
+
+      expect(metadata.search.selectedProvider).toBe("brave");
+      expect(metadata.fetch.selectedProvider).toBe("firecrawl");
+      const rawTimeline = await readFile(timelinePath, "utf8");
+      expect(rawTimeline).toContain('"name":"secrets.webTools.search.providerSelection"');
+      expect(rawTimeline).toContain('"name":"secrets.webTools.fetch.providerSelection"');
+      expect(rawTimeline).not.toContain("brave");
+      expect(rawTimeline).not.toContain("firecrawl");
+      const events = rawTimeline
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      for (const spanName of [
+        "secrets.webTools.search.providerSelection",
+        "secrets.webTools.fetch.providerSelection",
+      ]) {
+        const event = events.find(
+          (candidate) => candidate.name === spanName && candidate.type === "span.end",
+        );
+        const attributes = requireRecord(event?.attributes, `${spanName} attributes`);
+        expect(attributes.configuredProvider).toBeUndefined();
+        expect(attributes.selectedProvider).toBeUndefined();
+        expect(typeof attributes.configuredProviderHash).toBe("string");
+        expect(typeof attributes.selectedProviderHash).toBe("string");
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("keeps web search inactive when only web fetch is configured", async () => {

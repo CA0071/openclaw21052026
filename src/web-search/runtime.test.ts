@@ -139,11 +139,15 @@ describe("web search runtime", () => {
   let activateSecretsRuntimeSnapshot: typeof import("../secrets/runtime.js").activateSecretsRuntimeSnapshot;
   let clearSecretsRuntimeSnapshot: typeof import("../secrets/runtime.js").clearSecretsRuntimeSnapshot;
   let setRuntimeConfigSnapshot: typeof import("../config/config.js").setRuntimeConfigSnapshot;
+  let createEmptySecretsRuntimeDiagnostics: typeof import("../secrets/runtime.js").createEmptySecretsRuntimeDiagnostics;
 
   beforeAll(async () => {
     ({ runWebSearch } = await import("./runtime.js"));
-    ({ activateSecretsRuntimeSnapshot, clearSecretsRuntimeSnapshot } =
-      await import("../secrets/runtime.js"));
+    ({
+      activateSecretsRuntimeSnapshot,
+      clearSecretsRuntimeSnapshot,
+      createEmptySecretsRuntimeDiagnostics,
+    } = await import("../secrets/runtime.js"));
     ({ setRuntimeConfigSnapshot } = await import("../config/config.js"));
   });
 
@@ -314,6 +318,7 @@ describe("web search runtime", () => {
         },
         diagnostics: [],
       },
+      diagnostics: createEmptySecretsRuntimeDiagnostics(),
     });
 
     await expect(
@@ -462,6 +467,7 @@ describe("web search runtime", () => {
         },
         diagnostics: [],
       },
+      diagnostics: createEmptySecretsRuntimeDiagnostics(),
     });
 
     await expect(

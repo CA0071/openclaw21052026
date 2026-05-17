@@ -16,6 +16,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { coerceSecretRef } from "../config/types.secrets.js";
 import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
 import { resolveUserPath } from "../utils.js";
+import { createEmptySecretsRuntimeDiagnostics } from "./runtime-diagnostics.js";
 import type {
   PreparedSecretsRuntimeSnapshot,
   SecretsRuntimeRefreshContext,
@@ -166,7 +167,7 @@ function hasActiveRuntimeWebFetchProviderSurface(
   return hasCredentialBearingWebFetchValue(fetchConfig, defaults);
 }
 
-function hasRuntimeWebToolConfigSurface(config: OpenClawConfig): boolean {
+export function hasRuntimeWebToolConfigSurface(config: OpenClawConfig): boolean {
   const web = config.tools?.web;
   const defaults = config.secrets?.defaults;
   const fetchExplicitlyDisabled =
@@ -242,6 +243,10 @@ export function canUseSecretsRuntimeFastPath(params: {
   return !params.authStores.some((entry) => hasSecretRefCandidate(entry.store, defaults));
 }
 
+function fastPathDurationMs(startedAt: number): number {
+  return Math.round((performance.now() - startedAt) * 1000) / 1000;
+}
+
 export function prepareSecretsRuntimeFastPathSnapshot(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -254,17 +259,25 @@ export function prepareSecretsRuntimeFastPathSnapshot(params: {
   refreshContext: SecretsRuntimeRefreshContext;
   usesAuthStoreFallback: boolean;
 } | null {
+  const diagnostics = createEmptySecretsRuntimeDiagnostics();
+  const startedAt = performance.now();
+  let phaseStartedAt = performance.now();
   const runtimeEnv = mergeSecretsRuntimeEnv(params.env);
+  diagnostics.prepare.envMs = fastPathDurationMs(phaseStartedAt);
+  phaseStartedAt = performance.now();
   const sourceConfig = structuredClone(params.config);
   const resolvedConfig = structuredClone(params.config);
+  diagnostics.prepare.cloneMs = fastPathDurationMs(phaseStartedAt);
   const includeAuthStoreRefs = params.includeAuthStoreRefs ?? true;
   const candidateDirs = resolveCandidateAgentDirs({
     config: resolvedConfig,
     env: runtimeEnv,
     agentDirs: params.agentDirs,
   });
+  diagnostics.prepare.candidateAgentDirCount = candidateDirs.length;
   let authStores: Array<{ agentDir: string; store: AuthProfileStore }> = [];
   if (includeAuthStoreRefs) {
+    phaseStartedAt = performance.now();
     if (!params.loadAuthStore) {
       if (
         hasCandidateAuthProfileStoreSources({
@@ -286,16 +299,23 @@ export function prepareSecretsRuntimeFastPathSnapshot(params: {
         store: structuredClone(loadAuthStore(agentDir)),
       }));
     }
+    diagnostics.prepare.authStoreLoadMs = fastPathDurationMs(phaseStartedAt);
+    diagnostics.prepare.authStoreCount = authStores.length;
   }
-  if (!canUseSecretsRuntimeFastPath({ sourceConfig, authStores })) {
+  phaseStartedAt = performance.now();
+  const useFastPath = canUseSecretsRuntimeFastPath({ sourceConfig, authStores });
+  diagnostics.prepare.fastPathCheckMs = fastPathDurationMs(phaseStartedAt);
+  if (!useFastPath) {
     return null;
   }
+  diagnostics.prepare.totalMs = fastPathDurationMs(startedAt);
   const snapshot = {
     sourceConfig,
     config: resolvedConfig,
     authStores,
     warnings: [],
     webTools: createEmptyRuntimeWebToolsMetadata(),
+    diagnostics,
   };
   return {
     snapshot,
