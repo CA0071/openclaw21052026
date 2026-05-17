@@ -181,6 +181,22 @@ type ModelFallbackResultClassifier<T> = (attempt: {
   total: number;
 }) => ModelFallbackResultClassification | Promise<ModelFallbackResultClassification>;
 
+type ModelFallbackBeforeAttemptResult = void | {
+  type: "stop";
+  reason?: FailoverReason | null;
+  error?: string;
+};
+
+type ModelFallbackBeforeAttemptHandler = (params: {
+  candidate: ModelCandidate;
+  attempt: number;
+  total: number;
+  previousAttempts: ReadonlyArray<FallbackAttempt>;
+  isPrimary: boolean;
+  requestedModelMatched: boolean;
+  fallbackConfigured: boolean;
+}) => ModelFallbackBeforeAttemptResult | Promise<ModelFallbackBeforeAttemptResult>;
+
 type ModelFallbackRunResult<T> = {
   result: T;
   provider: string;
@@ -403,6 +419,7 @@ function throwFallbackFailureSummary(params: {
   attempts: FallbackAttempt[];
   candidates: ModelCandidate[];
   lastError: unknown;
+  rethrowLastError?: boolean;
   label: string;
   formatAttempt: (attempt: FallbackAttempt) => string;
   soonestCooldownExpiry?: number | null;
@@ -410,7 +427,10 @@ function throwFallbackFailureSummary(params: {
   cfg?: OpenClawConfig;
   agentDir?: string;
 }): never {
-  if (params.attempts.length <= 1 && params.lastError) {
+  if (
+    params.lastError !== undefined &&
+    (params.rethrowLastError === true || params.attempts.length <= 1)
+  ) {
     throw params.lastError;
   }
 
@@ -850,6 +870,7 @@ export async function runWithModelFallback<T>(
     onError?: ModelFallbackErrorHandler;
     onFallbackStep?: ModelFallbackStepHandler;
     classifyResult?: ModelFallbackResultClassifier<T>;
+    beforeAttempt?: ModelFallbackBeforeAttemptHandler;
   } & ModelManifestNormalizationContext,
 ): Promise<ModelFallbackRunResult<T>> {
   const candidates = resolveFallbackCandidates({
@@ -873,6 +894,7 @@ export async function runWithModelFallback<T>(
     : null;
   const attempts: FallbackAttempt[] = [];
   let lastError: unknown;
+  let rethrowLastError = false;
   const cooldownProbeUsedProviders = new Set<string>();
   const observeDecision = async (decision: ModelFallbackDecisionParams) => {
     if (!params.onFallbackStep && !isModelFallbackDecisionLogEnabled()) {
@@ -1075,6 +1097,38 @@ export async function runWithModelFallback<T>(
       }
     }
 
+    const beforeAttemptResult = await params.beforeAttempt?.({
+      candidate,
+      attempt: i + 1,
+      total: candidates.length,
+      previousAttempts: attempts,
+      isPrimary,
+      requestedModelMatched: requestedModel,
+      fallbackConfigured: hasFallbackCandidates,
+    });
+    if (beforeAttemptResult?.type === "stop") {
+      logModelFallbackDecision({
+        decision: "stop_before_candidate",
+        runId: params.runId,
+        requestedProvider: params.provider,
+        requestedModel: params.model,
+        candidate,
+        attempt: i + 1,
+        total: candidates.length,
+        reason: beforeAttemptResult.reason ?? "timeout",
+        error:
+          beforeAttemptResult.error ??
+          `Stopped fallback before ${candidate.provider}/${candidate.model}.`,
+        nextCandidate: candidates[i + 1],
+        isPrimary,
+        requestedModelMatched: requestedModel,
+        fallbackConfigured: hasFallbackCandidates,
+        previousAttempts: attempts,
+      });
+      rethrowLastError = lastError !== undefined;
+      break;
+    }
+
     const attemptRun = await runFallbackAttempt({
       run: params.run,
       ...candidate,
@@ -1219,6 +1273,7 @@ export async function runWithModelFallback<T>(
     attempts,
     candidates,
     lastError,
+    rethrowLastError,
     label: "models",
     formatAttempt: (attempt) =>
       `${attempt.provider}/${attempt.model}: ${attempt.error}${
