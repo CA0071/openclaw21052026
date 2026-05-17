@@ -164,6 +164,7 @@ describe("doctor session state provider routes", () => {
         ownerId: "codex",
         ownerLabel: "Codex",
         cliSessionKeys: ["codex-cli"],
+        runtimePinKeys: ["agentHarnessId", "agentRuntimeOverride"],
         reasons: [
           "auto model override",
           "runtime model state",
@@ -259,7 +260,7 @@ describe("doctor session state provider routes", () => {
         [sessionKey]: {
           defaultProvider: "github-copilot",
           configuredModelRefs: ["github-copilot/gpt-5-mini", "openai-codex/gpt-5.4"],
-          runtime: "pi",
+          runtime: "codex",
         },
       },
     });
@@ -297,6 +298,7 @@ describe("doctor session state provider routes", () => {
         ownerId: owner.id,
         ownerLabel: owner.label,
         cliSessionKeys: [runtime],
+        runtimePinKeys: ["agentRuntimeOverride"],
         reasons: ["pinned runtime"],
       },
     ]);
@@ -304,6 +306,48 @@ describe("doctor session state provider routes", () => {
     expect(applySessionRouteStateRepair({ entry, repair: scan.repairs[0], now: 456 })).toBe(true);
     expect(entry.sessionId).toBe(sessionId);
     expect(entry.updatedAt).toBe(456);
+    expect(entry.agentRuntimeOverride).toBeUndefined();
+  });
+
+  it("clears stale CLI runtime pins even when the provider still matches", () => {
+    const sessionKey = "agent:main:telegram:direct:same-provider";
+    const entry: Record<string, unknown> = {
+      sessionId: "sess-anthropic-pi",
+      updatedAt: 1,
+      modelProvider: "anthropic",
+      model: "claude-opus-4-7",
+      agentRuntimeOverride: "claude-cli",
+    };
+
+    const scan = scanSessionRouteStateOwners({
+      owners: [anthropicOwner],
+      store: { [sessionKey]: entry },
+      routes: {
+        [sessionKey]: {
+          defaultProvider: "anthropic",
+          configuredModelRefs: ["anthropic/claude-opus-4-7"],
+          runtime: "pi",
+        },
+      },
+    });
+
+    expect(scan.manualReview).toStrictEqual([]);
+    expect(scan.repairs).toEqual([
+      {
+        key: sessionKey,
+        ownerId: "anthropic",
+        ownerLabel: "Anthropic",
+        cliSessionKeys: ["claude-cli"],
+        runtimePinKeys: ["agentRuntimeOverride"],
+        reasons: ["pinned runtime"],
+      },
+    ]);
+
+    expect(applySessionRouteStateRepair({ entry, repair: scan.repairs[0], now: 789 })).toBe(true);
+    expect(entry.sessionId).toBe("sess-anthropic-pi");
+    expect(entry.updatedAt).toBe(789);
+    expect(entry.modelProvider).toBe("anthropic");
+    expect(entry.model).toBe("claude-opus-4-7");
     expect(entry.agentRuntimeOverride).toBeUndefined();
   });
 

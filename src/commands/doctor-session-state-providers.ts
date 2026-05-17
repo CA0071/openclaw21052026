@@ -140,6 +140,7 @@ export type DoctorSessionRouteStateRepair = {
   ownerLabel: string;
   reasons: string[];
   cliSessionKeys: string[];
+  runtimePinKeys?: string[];
 };
 
 export type DoctorSessionRouteStateManualReview = {
@@ -275,6 +276,20 @@ function scanEntryForOwner(params: {
 
   const explicitOwnedOverride =
     directOverrideIsOwned && directOverrideSource !== undefined && directOverrideSource !== "auto";
+  const runtimePinKeys: string[] = [];
+  const routeRuntime = normalizeString(params.route?.runtime);
+  const routeRuntimeId = routeRuntime ? normalizeProviderId(routeRuntime) : undefined;
+  for (const key of ["agentHarnessId", "agentRuntimeOverride"]) {
+    const runtimeId = normalizeString(params.entry[key]);
+    const normalizedRuntimeId = runtimeId ? normalizeProviderId(runtimeId) : undefined;
+    if (
+      normalizedRuntimeId &&
+      runtimeIds.has(normalizedRuntimeId) &&
+      normalizedRuntimeId !== routeRuntimeId
+    ) {
+      runtimePinKeys.push(key);
+    }
+  }
   if (!routeAllowsOwner && !explicitOwnedOverride) {
     const runtimeModel = normalizeString(params.entry.model);
     const runtimeRef = runtimeModel
@@ -285,12 +300,7 @@ function scanEntryForOwner(params: {
     if (runtimeRef && providerIds.has(normalizeProviderId(runtimeRef.provider))) {
       addReason(reasons, "runtime model state");
     }
-    const harnessId = normalizeString(params.entry.agentHarnessId);
-    const runtimeOverride = normalizeString(params.entry.agentRuntimeOverride);
-    if (
-      (harnessId && runtimeIds.has(normalizeProviderId(harnessId))) ||
-      (runtimeOverride && runtimeIds.has(normalizeProviderId(runtimeOverride)))
-    ) {
+    if (runtimePinKeys.length > 0) {
       addReason(reasons, "pinned runtime");
     }
     if (hasOwnedCliSession({ entry: params.entry, cliSessionKeys })) {
@@ -303,6 +313,9 @@ function scanEntryForOwner(params: {
       addReason(reasons, "auto auth profile override");
     }
   }
+  if (runtimePinKeys.length > 0) {
+    addReason(reasons, "pinned runtime");
+  }
 
   if (reasons.length === 0) {
     return {};
@@ -314,6 +327,7 @@ function scanEntryForOwner(params: {
       ownerLabel: params.owner.label,
       reasons,
       cliSessionKeys,
+      ...(runtimePinKeys.length > 0 ? { runtimePinKeys } : {}),
     },
   };
 }
@@ -401,8 +415,13 @@ export function applySessionRouteStateRepair(params: {
     clear("fallbackNoticeReason");
   }
   if (params.repair.reasons.includes("pinned runtime")) {
-    clear("agentHarnessId");
-    clear("agentRuntimeOverride");
+    const runtimePinKeys =
+      params.repair.runtimePinKeys && params.repair.runtimePinKeys.length > 0
+        ? params.repair.runtimePinKeys
+        : ["agentHarnessId", "agentRuntimeOverride"];
+    for (const key of runtimePinKeys) {
+      clear(key);
+    }
   }
   if (params.repair.reasons.includes("CLI session binding")) {
     changed =
