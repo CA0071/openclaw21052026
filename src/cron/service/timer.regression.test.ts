@@ -38,9 +38,9 @@ const timerRegressionFixtures = setupCronRegressionFixtures({
 });
 
 describe("cron isolated agent watchdog resolution", () => {
-  it("defaults setup watchdog to 5m", () => {
-    expect(resolveCronAgentSetupWatchdogMs(900_000)).toBe(300_000);
-    expect(resolveCronAgentSetupWatchdogMs(120_000)).toBe(300_000);
+  it("defaults setup watchdog to 3m", () => {
+    expect(resolveCronAgentSetupWatchdogMs(900_000)).toBe(180_000);
+    expect(resolveCronAgentSetupWatchdogMs(120_000)).toBe(180_000);
   });
 
   it("honors configured setup watchdog durations", () => {
@@ -56,9 +56,9 @@ describe("cron isolated agent watchdog resolution", () => {
     ).toBe(90_000);
   });
 
-  it("defaults pre-execution watchdog to 5m and caps it by half the job timeout", () => {
+  it("defaults pre-execution watchdog to 3m and caps it by half the job timeout", () => {
     expect(resolveCronAgentPreExecutionWatchdogMs(120_000)).toBe(60_000);
-    expect(resolveCronAgentPreExecutionWatchdogMs(900_000)).toBe(300_000);
+    expect(resolveCronAgentPreExecutionWatchdogMs(900_000)).toBe(180_000);
   });
 
   it("honors configured pre-execution watchdog durations with timeout capping", () => {
@@ -1459,8 +1459,8 @@ describe("cron service timer regressions", () => {
 
       const timerPromise = onTimer(state);
       await started.promise;
-      await vi.advanceTimersByTimeAsync(300_100);
-      now += 300_100;
+      await vi.advanceTimersByTimeAsync(180_100);
+      now += 180_100;
       await timerPromise;
 
       const job = requireJob(state, "isolated-setup-timeout-74803");
@@ -1544,8 +1544,8 @@ describe("cron service timer regressions", () => {
 
       const timerPromise = onTimer(state);
       await started.promise;
-      await vi.advanceTimersByTimeAsync(300_100);
-      now += 300_100;
+      await vi.advanceTimersByTimeAsync(180_100);
+      now += 180_100;
       await timerPromise;
 
       const job = requireJob(state, "isolated-pre-model-timeout-74803");
@@ -1660,6 +1660,12 @@ describe("cron service timer regressions", () => {
       id: "isolated-context-assembled-81368",
       name: "context assembled regression",
     },
+    {
+      phase: "before_agent_reply",
+      phaseText: "before-agent-reply",
+      id: "isolated-before-agent-reply-82811",
+      name: "before agent reply regression",
+    },
   ] satisfies Array<{
     phase: CronAgentExecutionPhase;
     phaseText: string;
@@ -1749,6 +1755,89 @@ describe("cron service timer regressions", () => {
       }
     },
   );
+
+  it("re-arms the pre-execution watchdog when before_agent_reply does not claim (#82811)", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = timerRegressionFixtures.makeStorePath();
+      const scheduledAt = Date.parse("2026-05-17T03:00:00.000Z");
+      const cronJob = createIsolatedRegressionJob({
+        id: "isolated-before-agent-reply-unhandled-82811",
+        name: "before agent reply unhandled regression",
+        scheduledAt,
+        schedule: { kind: "at", at: new Date(scheduledAt).toISOString() },
+        payload: { kind: "agentTurn", message: "work", timeoutSeconds: 1_200 },
+        state: { nextRunAtMs: scheduledAt },
+      });
+      await writeCronJobs(store.storePath, [cronJob]);
+
+      vi.setSystemTime(scheduledAt);
+      let now = scheduledAt;
+      const started = createDeferred<void>();
+      let abortObserved = false;
+      const cleanupTimedOutAgentRun = vi.fn(async () => {});
+      const state = createCronServiceState({
+        cronEnabled: true,
+        cronConfig: {
+          isolatedAgentPreExecutionWatchdog: "60s",
+        },
+        storePath: store.storePath,
+        log: noopLogger,
+        nowMs: () => now,
+        enqueueSystemEvent: vi.fn(),
+        requestHeartbeat: vi.fn(),
+        cleanupTimedOutAgentRun,
+        runIsolatedAgentJob: vi.fn(
+          async ({
+            abortSignal,
+            onExecutionStarted,
+            onExecutionPhase,
+          }: {
+            abortSignal?: AbortSignal;
+            onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
+            onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+          }) => {
+            onExecutionStarted?.({
+              jobId: "isolated-before-agent-reply-unhandled-82811",
+              phase: "runner_entered",
+            });
+            onExecutionPhase?.({
+              jobId: "isolated-before-agent-reply-unhandled-82811",
+              phase: "before_agent_reply",
+            });
+            onExecutionPhase?.({
+              jobId: "isolated-before-agent-reply-unhandled-82811",
+              phase: "runtime_plugins",
+            });
+            started.resolve();
+            abortSignal?.addEventListener(
+              "abort",
+              () => {
+                abortObserved = true;
+              },
+              { once: true },
+            );
+            return await new Promise<never>(() => {});
+          },
+        ),
+      });
+
+      const timerPromise = onTimer(state);
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(60_100);
+      now += 60_100;
+      await timerPromise;
+
+      const job = requireJob(state, "isolated-before-agent-reply-unhandled-82811");
+      expect(abortObserved).toBe(true);
+      expect(job.state.lastStatus).toBe("error");
+      expect(job.state.lastError).toContain("stalled before execution start");
+      expect(job.state.lastError).toContain("runtime-plugins");
+      expect(cleanupTimedOutAgentRun).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("keeps state updates when cron next-run computation throws after a successful run (#30905)", () => {
     const startedAt = Date.parse("2026-03-02T12:00:00.000Z");
