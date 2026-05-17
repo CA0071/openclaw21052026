@@ -335,28 +335,38 @@ async function summarizeChunks(params: {
     params.customInstructions,
     params.summarizationInstructions,
   );
+  let lastSuccessful = summary;
   for (const chunk of chunks) {
-    summary = await retryAsync(
-      () =>
-        generateSummary(
-          chunk,
-          params.model,
-          params.reserveTokens,
-          params.apiKey,
-          params.headers,
-          params.signal,
-          effectiveInstructions,
-          summary,
-        ),
-      {
-        attempts: 3,
-        minDelayMs: 500,
-        maxDelayMs: 5000,
-        jitter: 0.2,
-        label: "compaction/generateSummary",
-        shouldRetry: (err) => !isAbortError(err) && !isTimeoutError(err),
-      },
-    );
+    try {
+      summary = await retryAsync(
+        () =>
+          generateSummary(
+            chunk,
+            params.model,
+            params.reserveTokens,
+            params.apiKey,
+            params.headers,
+            params.signal,
+            effectiveInstructions,
+            summary,
+          ),
+        {
+          attempts: 3,
+          minDelayMs: 500,
+          maxDelayMs: 5000,
+          jitter: 0.2,
+          label: "compaction/generateSummary",
+          shouldRetry: (err) => !isAbortError(err) && !isTimeoutError(err),
+        },
+      );
+      lastSuccessful = summary;
+    } catch (err) {
+      if (isAbortError(err) || isTimeoutError(err)) {
+        throw err;
+      }
+      log.warn("chunk summarization failed after retries; returning partial summary", { err });
+      return lastSuccessful ?? DEFAULT_SUMMARY_FALLBACK;
+    }
   }
 
   return summary ?? DEFAULT_SUMMARY_FALLBACK;
