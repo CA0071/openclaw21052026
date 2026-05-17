@@ -41,6 +41,7 @@ async function runQaSuite(opts: {
   enabledPluginIds?: string[];
   cliAuthMode?: string;
   parityPack?: string;
+  pack?: string;
   scenarioIds?: string[];
   concurrency?: number;
   runner?: string;
@@ -69,7 +70,13 @@ async function runQaParityReport(opts: {
   await runtime.runQaParityReportCommand(opts);
 }
 
-async function runQaCoverageReport(opts: { repoRoot?: string; output?: string; json?: boolean }) {
+async function runQaCoverageReport(opts: {
+  repoRoot?: string;
+  output?: string;
+  json?: boolean;
+  tools?: boolean;
+  summary?: string;
+}) {
   const runtime = await loadQaLabCliRuntime();
   await runtime.runQaCoverageReportCommand(opts);
 }
@@ -253,6 +260,7 @@ export function registerQaLabCli(program: Command) {
       "CLI backend auth mode for live Claude CLI runs: auto, api-key, or subscription",
     )
     .option("--parity-pack <name>", 'Preset scenario pack; currently only "agentic" is supported')
+    .option("--pack <id>", 'Scenario pack id; currently only "personal-agent" is supported')
     .option("--scenario <id>", "Run only the named QA scenario (repeatable)", collectString, [])
     .option(
       "--enable-plugin <id>",
@@ -290,6 +298,7 @@ export function registerQaLabCli(program: Command) {
         altModel?: string;
         cliAuthMode?: string;
         parityPack?: string;
+        pack?: string;
         scenario?: string[];
         enablePlugin?: string[];
         concurrency?: number;
@@ -315,6 +324,7 @@ export function registerQaLabCli(program: Command) {
           thinking: opts.thinking,
           cliAuthMode: opts.cliAuthMode,
           parityPack: opts.parityPack,
+          pack: opts.pack,
           scenarioIds: opts.scenario,
           enabledPluginIds: opts.enablePlugin,
           concurrency: opts.concurrency,
@@ -359,13 +369,23 @@ export function registerQaLabCli(program: Command) {
     );
 
   qa.command("coverage")
-    .description("Print the markdown scenario coverage inventory")
+    .description("Print the markdown QA coverage inventory")
     .option("--repo-root <path>", "Repository root to target when writing --output")
     .option("--output <path>", "Write the coverage inventory to this path")
     .option("--json", "Print JSON instead of Markdown", false)
-    .action(async (opts: { repoRoot?: string; output?: string; json?: boolean }) => {
-      await runQaCoverageReport(opts);
-    });
+    .option("--tools", "Print runtime tool fixture coverage instead of scenario coverage", false)
+    .option("--summary <path>", "Runtime qa-suite-summary.json to overlay on --tools coverage")
+    .action(
+      async (opts: {
+        repoRoot?: string;
+        output?: string;
+        json?: boolean;
+        tools?: boolean;
+        summary?: string;
+      }) => {
+        await runQaCoverageReport(opts);
+      },
+    );
 
   qa.command("character-eval")
     .description("Run the character QA scenario across live models and write a judged report")

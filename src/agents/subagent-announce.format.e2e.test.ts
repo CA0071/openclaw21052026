@@ -518,6 +518,9 @@ describe("subagent announce formatting", () => {
     expect(msg).toContain(
       "If additional action is required, continue the task or record a follow-up; otherwise send a truthful user-facing update.",
     );
+    expect(msg).toContain(
+      "If the runtime marks this route as message-tool-only, send visible output with the message tool first",
+    );
     expect(msg).toContain("Keep this internal context private");
     expect(call?.params?.internalEvents?.[0]?.type).toBe("task_completion");
     expect(call?.params?.internalEvents?.[0]?.taskLabel).toBe("do thing");
@@ -1745,7 +1748,7 @@ describe("subagent announce formatting", () => {
     const direct = vi.fn(async () => ({ delivered: true, path: "direct" as const }));
     const delivery = await runSubagentAnnounceDispatch({
       expectsCompletionMessage: false,
-      steer: async () => "steered",
+      steer: async () => ({ status: "steered" }),
       direct,
     });
 
@@ -1757,7 +1760,7 @@ describe("subagent announce formatting", () => {
   it("reports cron announce as delivered when it successfully steers into an active requester run", async () => {
     const delivery = await runSubagentAnnounceDispatch({
       expectsCompletionMessage: false,
-      steer: async () => "steered",
+      steer: async () => ({ status: "steered" }),
       direct: async () => ({ delivered: false, path: "direct" as const }),
     });
 
@@ -1769,7 +1772,7 @@ describe("subagent announce formatting", () => {
     const direct = vi.fn(async () => ({ delivered: true, path: "direct" as const }));
     const delivery = await runSubagentAnnounceDispatch({
       expectsCompletionMessage: false,
-      steer: async () => "dropped",
+      steer: async () => ({ status: "dropped" }),
       direct,
     });
 
@@ -1860,7 +1863,7 @@ describe("subagent announce formatting", () => {
     const delivery = await runSubagentAnnounceDispatch({
       expectsCompletionMessage: true,
       direct,
-      steer: async () => "steered",
+      steer: async () => ({ status: "steered" }),
     });
 
     expect(delivery.delivered).toBe(true);

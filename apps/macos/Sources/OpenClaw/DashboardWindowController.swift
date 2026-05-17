@@ -287,7 +287,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
 
     private func showLoadFailure(_ error: Error) {
         let nsError = error as NSError
-        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
+        if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
         dashboardWindowLogger.error(
             "dashboard load failed url=\(self.currentURL.absoluteString, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
         let html = Self.failureHTML(url: self.currentURL, message: error.localizedDescription)
