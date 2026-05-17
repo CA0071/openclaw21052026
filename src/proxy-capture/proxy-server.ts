@@ -32,6 +32,7 @@ const SENSITIVE_HEADER_FRAGMENTS = [
   "secret",
   "password",
   "credential",
+  "session",
 ];
 
 function redactHeaders(
