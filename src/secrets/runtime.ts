@@ -16,7 +16,6 @@ import {
   type SecretsRuntimeDiagnostics,
   type SecretsRuntimePrepareDiagnostics,
 } from "./runtime-diagnostics.js";
-import { type SecretResolverWarning } from "./runtime-shared.js";
 import {
   canUseSecretsRuntimeFastPath,
   collectCandidateAgentDirs,
