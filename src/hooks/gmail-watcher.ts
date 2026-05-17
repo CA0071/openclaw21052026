@@ -318,7 +318,11 @@ export async function startGmailWatcher(
   shuttingDown = false;
   watcherProcess = spawnGogServe(runtimeConfig);
 
-  // Set up renewal interval
+  // Clear any leaked interval from a previous start before creating a new one
+  if (renewInterval) {
+    clearInterval(renewInterval);
+    renewInterval = null;
+  }
   const renewMs = runtimeConfig.renewEveryMinutes * 60_000;
   renewInterval = setInterval(() => {
     if (shuttingDown) {
