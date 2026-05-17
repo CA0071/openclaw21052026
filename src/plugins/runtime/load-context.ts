@@ -62,19 +62,23 @@ export function resolvePluginRuntimeLoadContext(
   const rawConfig = options?.config ?? getRuntimeConfig();
   const rawWorkspaceDir =
     options?.workspaceDir ?? resolveAgentWorkspaceDir(rawConfig, resolveDefaultAgentId(rawConfig));
-  const metadataSnapshot = options?.manifestRegistry
+  const existingMetadataSnapshot = options?.manifestRegistry
     ? undefined
     : (getCurrentPluginMetadataSnapshot({
         config: rawConfig,
         env,
         workspaceDir: rawWorkspaceDir,
-      }) ??
-      loadPluginMetadataSnapshot({
-        config: rawConfig,
-        env,
-        workspaceDir: rawWorkspaceDir,
-      }));
-  const manifestRegistry = options?.manifestRegistry ?? metadataSnapshot?.manifestRegistry;
+      }) ?? undefined);
+  const initialMetadataSnapshot =
+    existingMetadataSnapshot ??
+    (options?.manifestRegistry
+      ? undefined
+      : loadPluginMetadataSnapshot({
+          config: rawConfig,
+          env,
+          workspaceDir: rawWorkspaceDir,
+        }));
+  const manifestRegistry = options?.manifestRegistry ?? initialMetadataSnapshot?.manifestRegistry;
   const activationSourceConfig = resolvePluginActivationSourceConfig({
     config: rawConfig,
     activationSourceConfig: options?.activationSourceConfig,
@@ -87,6 +91,16 @@ export function resolvePluginRuntimeLoadContext(
   const config = autoEnabled.config;
   const workspaceDir =
     options?.workspaceDir ?? resolveAgentWorkspaceDir(config, resolveDefaultAgentId(config));
+  const metadataSnapshot =
+    existingMetadataSnapshot ??
+    (options?.manifestRegistry
+      ? undefined
+      : (getCurrentPluginMetadataSnapshot({
+          config,
+          env,
+          workspaceDir,
+        }) ?? initialMetadataSnapshot));
+  const finalManifestRegistry = options?.manifestRegistry ?? metadataSnapshot?.manifestRegistry;
   if (metadataSnapshot) {
     setCurrentPluginMetadataSnapshot(metadataSnapshot, {
       config: rawConfig,
@@ -103,7 +117,7 @@ export function resolvePluginRuntimeLoadContext(
     workspaceDir,
     env,
     logger: options?.logger ?? createPluginRuntimeLoaderLogger(),
-    ...(manifestRegistry ? { manifestRegistry } : {}),
+    ...(finalManifestRegistry ? { manifestRegistry: finalManifestRegistry } : {}),
   };
 }
 
