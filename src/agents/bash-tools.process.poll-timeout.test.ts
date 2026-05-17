@@ -10,6 +10,12 @@ import { createProcessSessionFixture } from "./bash-process-registry.test-helper
 import { createProcessTool } from "./bash-tools.process.js";
 import { processSchema } from "./bash-tools.schemas.js";
 
+const fakeSecretOutput = "OPENAI_API_KEY=sk-proj-redaction-canary-1234567890";
+
+function resultText(result: Awaited<ReturnType<ReturnType<typeof createProcessTool>["execute"]>>) {
+  return (result.content[0] as { text?: string }).text ?? "";
+}
+
 afterEach(() => {
   resetProcessRegistryForTests();
   resetDiagnosticSessionStateForTest();
@@ -158,6 +164,61 @@ test("process poll aborts while waiting for completion", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("process poll redacts secret-shaped output before returning results", async () => {
+  const sessionId = "sess-redact-poll";
+  const { processTool, session } = createProcessSessionHarness(sessionId);
+
+  appendOutput(session, "stdout", `${fakeSecretOutput}\n`);
+  markExited(session, 0, null, "completed");
+
+  const poll = await pollSession(processTool, "toolcall-redact-poll", sessionId);
+  const details = poll.details as { aggregated?: string };
+  expect(resultText(poll)).not.toContain(fakeSecretOutput);
+  expect(details.aggregated).not.toContain(fakeSecretOutput);
+  expect(resultText(poll)).toContain("OPENAI_API_KEY=sk-pro…7890");
+  expect(details.aggregated).toContain("OPENAI_API_KEY=sk-pro…7890");
+});
+
+test("process log redacts secret-shaped output before returning results", async () => {
+  const sessionId = "sess-redact-log";
+  const { processTool, session } = createProcessSessionHarness(sessionId);
+
+  appendOutput(session, "stdout", `${fakeSecretOutput}\n`);
+  const log = await processTool.execute("toolcall-redact-log", {
+    action: "log",
+    sessionId,
+  });
+
+  expect(resultText(log)).not.toContain(fakeSecretOutput);
+  expect(resultText(log)).toContain("OPENAI_API_KEY=sk-pro…7890");
+});
+
+test("process list redacts secret-shaped command and tail details", async () => {
+  const sessionId = "sess-redact-list";
+  const processTool = createProcessTool();
+  const session = createProcessSessionFixture({
+    id: sessionId,
+    command: `echo ${fakeSecretOutput}`,
+    backgrounded: true,
+  });
+  addSession(session);
+  appendOutput(session, "stdout", `${fakeSecretOutput}\n`);
+
+  const listed = await processTool.execute("toolcall-redact-list", {
+    action: "list",
+  });
+  const details = listed.details as { sessions?: Array<{ command?: string; tail?: string }> };
+  const listedSession = details.sessions?.find((entry) =>
+    entry.command?.includes("OPENAI_API_KEY"),
+  );
+
+  expect(resultText(listed)).not.toContain(fakeSecretOutput);
+  expect(JSON.stringify(details)).not.toContain(fakeSecretOutput);
+  expect(resultText(listed)).toContain("OPENAI_API_KEY=sk-pro…7890");
+  expect(listedSession?.command).toContain("OPENAI_API_KEY=***");
+  expect(listedSession?.tail).toContain("OPENAI_API_KEY=***");
 });
 
 test("process poll exposes adaptive retryInMs for repeated no-output polls", async () => {
