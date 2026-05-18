@@ -642,7 +642,7 @@ describe("dispatchCronDelivery — double-announce guard", () => {
     );
     expect(enqueueSystemEvent).toHaveBeenCalledWith("Redacted cron update.", {
       sessionKey: "agent:main:main",
-      contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::123456:",
+      contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::telegram:123456:",
       forceSenderIsOwnerFalse: true,
       trusted: false,
     });
@@ -679,7 +679,7 @@ describe("dispatchCronDelivery — double-announce guard", () => {
     expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
     expect(enqueueSystemEvent).toHaveBeenCalledWith("Morning briefing complete.", {
       sessionKey: "agent:main:main",
-      contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::123456:",
+      contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::telegram:123456:",
       forceSenderIsOwnerFalse: true,
       trusted: false,
     });
@@ -709,7 +709,7 @@ describe("dispatchCronDelivery — double-announce guard", () => {
       "First main session briefing.\nSecond main session briefing.",
       {
         sessionKey: "agent:main:main",
-        contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::123456:",
+        contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::telegram:123456:",
         forceSenderIsOwnerFalse: true,
         trusted: false,
       },
@@ -744,7 +744,7 @@ describe("dispatchCronDelivery — double-announce guard", () => {
     expect(appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
     expect(enqueueSystemEvent).toHaveBeenCalledWith("main-chart.png", {
       sessionKey: "agent:main:main",
-      contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::123456:",
+      contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::telegram:123456:",
       forceSenderIsOwnerFalse: true,
       trusted: false,
     });
@@ -836,7 +836,7 @@ describe("dispatchCronDelivery — double-announce guard", () => {
     expect(appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
     expect(enqueueSystemEvent).toHaveBeenCalledWith("Custom main session briefing complete.", {
       sessionKey: "agent:main:work",
-      contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::123456:",
+      contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::telegram:123456:",
       forceSenderIsOwnerFalse: true,
       trusted: false,
     });
@@ -885,7 +885,7 @@ describe("dispatchCronDelivery — double-announce guard", () => {
       "Threaded custom main session briefing complete.",
       {
         sessionKey: "agent:main:work",
-        contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::123456:",
+        contextKey: "cron-direct-delivery:v1:cron:test-job:1000:telegram::telegram:123456:",
         forceSenderIsOwnerFalse: true,
         trusted: false,
       },
