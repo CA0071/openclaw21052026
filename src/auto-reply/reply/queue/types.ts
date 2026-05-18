@@ -68,7 +68,8 @@ export type FollowupRun = {
     agentDir: string;
     sessionId: string;
     sessionKey?: string;
-    runtimePolicySessionKey?: string;
+    /** Optional command-lane override used for fast-lane isolation. */
+    sessionLaneKey?: string;
     messageProvider?: string;
     agentAccountId?: string;
     groupId?: string;
@@ -95,6 +96,7 @@ export type FollowupRun = {
     authProfileId?: string;
     authProfileIdSource?: "auto" | "user";
     thinkLevel?: ThinkLevel;
+    fastMode?: boolean;
     verboseLevel?: VerboseLevel;
     reasoningLevel?: ReasoningLevel;
     elevatedLevel?: ElevatedLevel;

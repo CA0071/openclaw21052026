@@ -38,8 +38,8 @@ export type CurrentInboundPromptContext = {
 export type RunEmbeddedPiAgentParams = {
   sessionId: string;
   sessionKey?: string;
-  /** Session-like key for sandbox and tool-policy resolution. Defaults to sessionKey. */
-  sandboxSessionKey?: string;
+  /** Optional command-lane key override (separate from session identity). */
+  sessionLaneKey?: string;
   agentId?: string;
   messageChannel?: string;
   messageProvider?: string;

@@ -1,9 +1,5 @@
 import crypto from "node:crypto";
-import {
-  clearAutoFallbackPrimaryProbeSelection,
-  hasSessionAutoModelFallbackProvenance,
-  type AutoFallbackPrimaryProbe,
-} from "../../agents/agent-scope.js";
+import fs from "node:fs";
 import { resolveSessionAuthProfileOverride } from "../../agents/auth-profiles/session-override.js";
 import type { ExecToolDefaults } from "../../agents/bash-tools.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
@@ -19,6 +15,7 @@ import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import {
   resolveSessionFilePath,
   resolveSessionFilePathOptions,
+  resolveSessionTranscriptPath,
 } from "../../config/sessions/paths.js";
 import { resolveSessionStoreEntry } from "../../config/sessions/store.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -73,16 +70,12 @@ import {
 } from "./inbound-meta.js";
 import type { createModelSelectionState } from "./model-selection.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
-import { buildReplyPromptEnvelope, buildReplyPromptEnvelopeBase } from "./prompt-prelude.js";
-import { resolveActiveRunQueueAction } from "./queue-policy.js";
-import { resolveQueueSettings } from "./queue/settings-runtime.js";
-import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
-import { resolveBareSessionResetPromptState } from "./session-reset-prompt.js";
-import { resolveBareResetBootstrapFileAccess } from "./session-reset-prompt.js";
-import { drainFormattedSystemEventBlock } from "./session-system-events.js";
-import { buildSessionStartupContextPrelude, shouldApplyStartupContext } from "./startup-context.js";
-import { resolveStoredModelOverride } from "./stored-model-override.js";
+import type { FollowupRun } from "./queue.js";
+import { getFollowupQueueDepth } from "./queue.js";
+import { resolveQueueSettings } from "./queue/settings.js";
+import type { RouteReplyParams } from "./route-reply.js";
+import { buildBareSessionResetPrompt } from "./session-reset-prompt.js";
+import { drainFormattedSystemEvents } from "./session-system-events.js";
 import { resolveTypingMode } from "./typing-mode.js";
 import { resolveRunTypingPolicy } from "./typing-policy.js";
 import type { TypingController } from "./typing.js";
@@ -90,26 +83,25 @@ import type { TypingController } from "./typing.js";
 type AgentDefaults = NonNullable<OpenClawConfig["agents"]>["defaults"];
 type ExecOverrides = Pick<ExecToolDefaults, "host" | "security" | "ask" | "node">;
 
-export function resolvePromptSilentReplyConversationType(params: {
-  ctx: Pick<
-    MsgContext,
-    "ChatType" | "CommandSource" | "CommandTargetSessionKey" | "CommandTurn" | "SessionKey"
-  >;
-  inboundSessionKey?: string;
-}): SilentReplyConversationType | undefined {
-  const sourceSessionKey = params.inboundSessionKey ?? params.ctx.SessionKey;
-  const commandTargetSessionKey = resolveCommandTurnTargetSessionKey(params.ctx);
-  if (commandTargetSessionKey && commandTargetSessionKey !== sourceSessionKey) {
-    return undefined;
-  }
-  const chatType = normalizeChatType(params.ctx.ChatType);
-  if (chatType === "direct") {
-    return "direct";
-  }
-  if (chatType === "group" || chatType === "channel") {
-    return "group";
-  }
-  return undefined;
+let piEmbeddedRuntimePromise: Promise<typeof import("../../agents/pi-embedded.runtime.js")> | null =
+  null;
+let agentRunnerRuntimePromise: Promise<typeof import("./agent-runner.runtime.js")> | null = null;
+let routeReplyRuntimePromise: Promise<typeof import("./route-reply.runtime.js")> | null = null;
+let sessionUpdatesRuntimePromise: Promise<typeof import("./session-updates.runtime.js")> | null =
+  null;
+let sessionStoreRuntimePromise: Promise<
+  typeof import("../../config/sessions/store.runtime.js")
+> | null = null;
+
+const FAST_LANE_MAX_PROMPT_CHARS = 80;
+const FAST_LANE_QUICK_MESSAGE_PATTERN =
+  /^(?:yes|no|ok|okay|sure|thanks|thx|got it|cancel|stop|never mind|nevermind)$/i;
+const FAST_LANE_SYSTEM_PROMPT =
+  "Fast-lane turn: keep response concise and do not call tools unless absolutely required.";
+
+function loadPiEmbeddedRuntime() {
+  piEmbeddedRuntimePromise ??= import("../../agents/pi-embedded.runtime.js");
+  return piEmbeddedRuntimePromise;
 }
 
 function normalizePromptRouteChannel(raw?: string | null): string | undefined {
@@ -136,20 +128,32 @@ function resolvePersistedPromptSurface(entry?: SessionEntry): string | undefined
   );
 }
 
-export function resolvePromptSessionContextForSystemEvent(params: {
-  sessionCtx: TemplateContext;
-  sessionEntry?: SessionEntry;
-  ctx?: Pick<MsgContext, "Provider">;
-  isHeartbeat?: boolean;
-}): TemplateContext {
-  const { sessionCtx, sessionEntry } = params;
-  const isSystemEvent =
-    params.isHeartbeat === true ||
-    isSystemEventProvider(params.ctx?.Provider) ||
-    isSystemEventProvider(sessionCtx.Provider);
-  if (!isSystemEvent || !sessionEntry) {
-    return sessionCtx;
+function isFastLaneCandidateMessage(text: string, cfg: OpenClawConfig): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return false;
   }
+  if (trimmed.length > FAST_LANE_MAX_PROMPT_CHARS || trimmed.includes("\n")) {
+    return false;
+  }
+  if (hasControlCommand(trimmed, cfg)) {
+    return false;
+  }
+  return FAST_LANE_QUICK_MESSAGE_PATTERN.test(trimmed);
+}
+
+function buildResetSessionNoticeText(params: {
+  provider: string;
+  model: string;
+  defaultProvider: string;
+  defaultModel: string;
+}): string {
+  const modelLabel = `${params.provider}/${params.model}`;
+  const defaultLabel = `${params.defaultProvider}/${params.defaultModel}`;
+  return modelLabel === defaultLabel
+    ? `✅ New session started · model: ${modelLabel}`
+    : `✅ New session started · model: ${modelLabel} (default: ${defaultLabel})`;
+}
 
   const persistedChatType =
     normalizeChatType(sessionEntry.chatType) ?? normalizeChatType(sessionEntry.origin?.chatType);
@@ -965,24 +969,10 @@ export async function runPreparedReply(
     loadAgentRunnerRuntime(),
   );
   const queueKey = sessionKey ?? sessionIdFinal;
-  preparedSessionState = resolvePreparedSessionState();
-  const resolveActiveQueueSessionId = () =>
-    piRuntime?.resolveActiveEmbeddedRunSessionId(sessionKey) ?? preparedSessionState.sessionId;
-  const resolveQueueBusyState = () => {
-    const activeSessionId = resolveActiveQueueSessionId();
-    if (!activeSessionId || !piRuntime) {
-      return { activeSessionId: undefined, isActive: false, isStreaming: false };
-    }
-    return {
-      activeSessionId,
-      isActive: piRuntime.isEmbeddedPiRunActive(activeSessionId),
-      isStreaming: piRuntime.isEmbeddedPiRunStreaming(activeSessionId),
-    };
-  };
-  let { activeSessionId, isActive, isStreaming } = resolveQueueBusyState();
-  const isHeartbeatRun = opts?.isHeartbeat === true;
-  const shouldSteer =
-    !isRoomEvent && !isHeartbeatRun && !effectiveResetTriggered && resolvedQueue.mode === "steer";
+  const queuedFollowupDepth = getFollowupQueueDepth(queueKey);
+  const isActive = isEmbeddedPiRunActive(sessionIdFinal);
+  const isStreaming = isEmbeddedPiRunStreaming(sessionIdFinal);
+  const shouldSteer = resolvedQueue.mode === "steer" || resolvedQueue.mode === "steer-backlog";
   const shouldFollowup =
     !effectiveResetTriggered &&
     ((isRoomEvent && isActive) ||
@@ -1036,15 +1026,8 @@ export async function runPreparedReply(
     ctx,
     sessionKey,
   });
-  const currentTurnImages = await traceRunPhase("reply.resolve_current_turn_images", () =>
-    resolveCurrentTurnImages({
-      ctx,
-      cfg,
-      images: opts?.images,
-      imageOrder: opts?.imageOrder,
-    }),
-  );
-  const followupRun = {
+  const authProfileIdSource = sessionEntry?.authProfileOverrideSource;
+  let followupRun: FollowupRun = {
     prompt: queuedBody,
     transcriptPrompt: transcriptCommandBody,
     currentInboundEventKind: inboundEventKind,
@@ -1149,52 +1132,89 @@ export async function runPreparedReply(
         : {}),
     },
   };
+  let runQueueKey = queueKey;
+  let fastLaneFilesToCleanup: string[] = [];
+  const shouldUseFastLane =
+    isActive &&
+    shouldFollowup &&
+    // Preserve turn order: do not fast-lane when older followups are already queued.
+    queuedFollowupDepth === 0 &&
+    opts?.isHeartbeat !== true &&
+    !isStreaming &&
+    isFastLaneCandidateMessage(baseBodyTrimmedRaw, cfg);
+  let forceRunNowWhenActive = false;
+  if (shouldUseFastLane) {
+    const transientSessionId = `fastlane-${crypto.randomUUID()}`;
+    const transientSessionFile = resolveSessionFilePath(
+      transientSessionId,
+      undefined,
+      resolveSessionFilePathOptions({ agentId, storePath }),
+    );
+    fastLaneFilesToCleanup = Array.from(
+      new Set([
+        transientSessionFile,
+        resolveSessionTranscriptPath(transientSessionId, agentId),
+      ].filter((candidate): candidate is string => candidate.trim().length > 0)),
+    );
+    const transientQueueKey = `fastlane:${transientSessionId}`;
+    runQueueKey = transientQueueKey;
+    followupRun = {
+      ...followupRun,
+      run: {
+        ...followupRun.run,
+        sessionId: transientSessionId,
+        // Keep parent session key so system-event routing stays on the real lane.
+        sessionKey,
+        // Isolate command-lane serialization from the parent run.
+        sessionLaneKey: transientQueueKey,
+        sessionFile: transientSessionFile,
+        extraSystemPrompt: [followupRun.run.extraSystemPrompt, FAST_LANE_SYSTEM_PROMPT]
+          .filter(Boolean)
+          .join("\n\n"),
+      },
+    };
+    forceRunNowWhenActive = true;
+  }
 
-  const replyThreadingOverride =
-    isBareSessionReset && sessionCtx.ReplyThreading?.implicitCurrentMessage !== "deny"
-      ? {
-          ...sessionCtx.ReplyThreading,
-          implicitCurrentMessage: "deny" as const,
+  const { runReplyAgent } = await loadAgentRunnerRuntime();
+  try {
+    return await runReplyAgent({
+      commandBody: prefixedCommandBody,
+      followupRun,
+      queueKey: runQueueKey,
+      resolvedQueue,
+      shouldSteer,
+      shouldFollowup,
+      isActive,
+      forceRunNowWhenActive,
+      isRunActive: () => isEmbeddedPiRunActive(sessionIdFinal),
+      isStreaming,
+      opts,
+      typing,
+      sessionEntry: shouldUseFastLane ? undefined : sessionEntry,
+      sessionStore: shouldUseFastLane ? undefined : sessionStore,
+      sessionKey,
+      storePath: shouldUseFastLane ? undefined : storePath,
+      defaultModel,
+      agentCfgContextTokens: agentCfg?.contextTokens,
+      resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
+      isNewSession: shouldUseFastLane ? true : isNewSession,
+      blockStreamingEnabled,
+      blockReplyChunking,
+      resolvedBlockStreamingBreak,
+      sessionCtx,
+      shouldInjectGroupIntro,
+      typingMode,
+    });
+  } finally {
+    if (fastLaneFilesToCleanup.length > 0) {
+      for (const filePath of fastLaneFilesToCleanup) {
+        try {
+          fs.unlinkSync(filePath);
+        } catch {
+          // Best-effort cleanup for transient fast-lane transcripts.
         }
-      : undefined;
-
-  return runReplyAgent({
-    commandBody: prefixedCommandBody,
-    transcriptCommandBody,
-    followupRun,
-    queueKey,
-    resolvedQueue,
-    shouldSteer,
-    shouldFollowup,
-    isActive,
-    isRunActive: () => {
-      const latestSessionState = resolvePreparedSessionState();
-      const latestActiveSessionId =
-        piRuntime?.resolveActiveEmbeddedRunSessionId(sessionKey) ?? latestSessionState.sessionId;
-      return piRuntime?.isEmbeddedPiRunActive(latestActiveSessionId) ?? false;
-    },
-    isStreaming,
-    opts,
-    typing,
-    sessionEntry: preparedSessionState.sessionEntry,
-    sessionStore,
-    sessionKey,
-    runtimePolicySessionKey,
-    storePath,
-    defaultModel,
-    agentCfgContextTokens: agentCfg?.contextTokens,
-    resolvedVerboseLevel: resolvedVerboseLevel ?? "off",
-    toolProgressDetail:
-      normalizeToolProgressDetail(agentCfg?.toolProgressDetail) ??
-      normalizeToolProgressDetail(cfg.agents?.defaults?.toolProgressDetail),
-    isNewSession,
-    blockStreamingEnabled,
-    blockReplyChunking,
-    resolvedBlockStreamingBreak,
-    sessionCtx,
-    shouldInjectGroupIntro,
-    typingMode,
-    resetTriggered: effectiveResetTriggered,
-    replyThreadingOverride,
-  });
+      }
+    }
+  }
 }

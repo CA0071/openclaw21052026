@@ -198,7 +198,7 @@ function buildEmbeddedContextFromTemplate(params: {
   return {
     sessionId: params.run.sessionId,
     sessionKey: params.run.sessionKey,
-    sandboxSessionKey: params.run.runtimePolicySessionKey,
+    sessionLaneKey: params.run.sessionLaneKey,
     agentId: params.run.agentId,
     messageProvider: resolveOriginMessageProvider({
       originatingChannel: params.sessionCtx.OriginatingChannel,
