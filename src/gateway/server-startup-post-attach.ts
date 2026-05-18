@@ -616,6 +616,17 @@ export async function startGatewaySidecars(params: {
 
   schedulePostReadySidecarTask({
     startupTrace: params.startupTrace,
+    name: "sidecars.codex-native-subagent-reconciler",
+    log: params.log,
+    run: async () => {
+      const { startCodexNativeSubagentTaskReconciler } =
+        await import("../plugin-sdk/codex-native-task-runtime.js");
+      startCodexNativeSubagentTaskReconciler();
+    },
+  });
+
+  schedulePostReadySidecarTask({
+    startupTrace: params.startupTrace,
     name: "sidecars.main-session-recovery",
     log: params.log,
     run: async () => {
