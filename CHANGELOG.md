@@ -64,6 +64,16 @@ Docs: https://docs.openclaw.ai
 - Messages/Codex: keep Codex direct/source chats on message-tool visible delivery by default while documenting and testing `messages.visibleReplies: "automatic"` as the old-mode opt-out; channel wildcard model overrides now apply to direct chats before harness delivery defaults.
 - Memory/QMD: keep archived session transcript hits visible after QMD export while preserving normal `.md` session ids that only resemble archive names. (#83518; fixes #83506) Thanks @tanshanshan.
 - Codex app-server: preserve network access for sandboxed Codex code-mode turns when the OpenClaw sandbox allows outbound egress. Fixes #83347. Thanks @YusukeIt0.
+- Plugins: reuse the Gateway's current metadata snapshot for agent workspaces without local plugins, avoiding repeated request-time manifest scans while preserving workspace plugin overrides.
+- QA-Lab: disable background agent heartbeats in WhatsApp live probes so RTT artifacts measure the canary reply lane without heartbeat contention.
+- Replies: skip provider thinking-catalog hydration when thinking is off so messaging replies avoid unnecessary model-runtime setup before dispatch.
+- Providers: reuse already-loaded provider runtime hooks for synthetic auth before falling back to provider discovery loads.
+- QA-Lab: include the gateway diagnostic timeline in WhatsApp live trace artifacts so RTT probes expose reply setup, compaction, and model-run phase costs.
+- QA-Lab: shorten WhatsApp Convex credential leases in live CI and wait long enough for the reduced TTL so cancelled RTT probes recover the credential pool instead of blocking the next run for the default 20-minute lease.
+- QA-Lab: disable web search and deny session-management tools in WhatsApp live exact-marker runs so RTT probes measure reply delivery without unused model tool payload.
+- Gateway/plugins: preload provider owner plugins for configured PI agent models during gateway startup so first live replies avoid lazy provider-runtime activation.
+- QA-Lab: run WhatsApp live QA through the Pi runtime with messaging-only tools, skip agent workspace bootstrap, force thinking off for exact-marker canaries, and emit/preserve model transport timings, per-scenario phase timings, RSS samples, complete gateway heap checkpoints, and redacted gateway traces so channel RTT artifacts isolate send, wait, startup, readiness, model, and retained-memory cost.
+- WhatsApp: skip eager participating-group metadata hydration for DM-only sessions so reconnects avoid unnecessary startup memory and RTT pressure.
 - QA-Lab: keep the OTLP smoke decoder independent of removed OpenTelemetry generated-root internals.
 - Messages: default group/channel visible replies to automatic final delivery again, keeping `message_tool` opt-in for ambient/shared rooms and tool-reliable models.
 - CLI/TUI: force standalone `/exit` runs to terminate after `runTui` returns so onboarding-launched TUI children do not stay alive invisibly. (#83501) Thanks @fuller-stack-dev.

@@ -136,7 +136,25 @@ describe("WhatsApp QA live runtime", () => {
     expect(scenarioRun.input).not.toContain("visible reply tool check");
 
     const cfg = __testing.buildWhatsAppQaConfig(
-      {},
+      {
+        agents: {
+          defaults: {
+            models: {
+              "openai/gpt-5.5": {
+                params: {
+                  thinking: "high",
+                },
+              },
+            },
+          },
+          list: [{ id: "qa", tools: { profile: "coding" } }],
+        },
+        tools: {
+          profile: "coding",
+          deny: ["exec"],
+          web: { fetch: { enabled: true }, search: { enabled: true, maxResults: 4 } },
+        },
+      },
       {
         allowFrom: ["+15550000001"],
         authDir: "/tmp/openclaw-whatsapp-qa-auth",
@@ -145,8 +163,122 @@ describe("WhatsApp QA live runtime", () => {
         sutAccountId: "sut",
       },
     );
+    expect(cfg.agents?.defaults?.skipBootstrap).toBe(true);
+    expect(cfg.agents?.defaults?.heartbeat?.every).toBe("0m");
+    expect(cfg.agents?.defaults?.thinkingDefault).toBe("off");
+    expect(cfg.agents?.defaults?.models?.["openai/gpt-5.5"]?.agentRuntime).toEqual({ id: "pi" });
+    expect(cfg.agents?.defaults?.models?.["openai/gpt-5.5"]?.params?.thinking).toBe("off");
+    expect(cfg.tools?.profile).toBe("messaging");
+    expect(cfg.tools?.deny).toEqual(["exec", "session_status", "sessions_*", "web_search"]);
+    expect(cfg.tools?.web?.fetch?.enabled).toBe(true);
+    expect(cfg.tools?.web?.search?.enabled).toBe(false);
+    expect(cfg.tools?.web?.search?.maxResults).toBe(4);
+    expect(cfg.agents?.list?.[0]?.heartbeat?.every).toBe("0m");
+    expect(cfg.agents?.list?.[0]?.tools?.profile).toBe("messaging");
+    expect(cfg.agents?.list?.[0]?.tools?.deny).toEqual([
+      "session_status",
+      "sessions_*",
+      "web_search",
+    ]);
     expect(cfg.messages?.groupChat?.visibleReplies).toBe("automatic");
     expect(cfg.messages?.groupChat?.mentionPatterns).toContain("\\bopenclawqa\\b");
+  });
+
+  it("renders WhatsApp live phase timings in the QA report", () => {
+    const report = __testing.renderWhatsAppQaMarkdown({
+      cleanupIssues: [],
+      credentialSource: "convex",
+      finishedAt: "2026-05-18T10:00:05.000Z",
+      redactMetadata: true,
+      scenarios: [
+        {
+          id: "whatsapp-canary",
+          title: "WhatsApp DM canary",
+          status: "pass",
+          details: "reply matched in 3210ms",
+          rttMs: 3210,
+          timings: {
+            gatewayStartMs: 1200,
+            channelReadyMs: 21000,
+            sendTextMs: 450,
+            waitForReplyMs: 2760,
+          },
+        },
+      ],
+      startedAt: "2026-05-18T10:00:00.000Z",
+    });
+
+    expect(report).toContain(
+      "- Timing: gatewayStart=1200ms, channelReady=21000ms, sendText=450ms, waitForReply=2760ms",
+    );
+  });
+
+  it("arms WhatsApp gateway diagnostics only when requested", () => {
+    expect(
+      __testing.buildWhatsAppGatewayRuntimeEnvPatch({
+        env: {
+          OPENCLAW_QA_GATEWAY_HEAP_CHECKPOINTS: "0",
+          OPENCLAW_QA_WHATSAPP_MODEL_TRANSPORT_DEBUG: "0",
+          OPENCLAW_QA_WHATSAPP_TRACE: "0",
+        },
+        tracePath: "/tmp/openclaw-whatsapp-trace.jsonl",
+      }),
+    ).toBeUndefined();
+    expect(
+      __testing.buildWhatsAppGatewayRuntimeEnvPatch({
+        env: {
+          OPENCLAW_QA_GATEWAY_HEAP_CHECKPOINTS: "1",
+          OPENCLAW_QA_WHATSAPP_MODEL_TRANSPORT_DEBUG: "1",
+          OPENCLAW_QA_WHATSAPP_TRACE: "1",
+          OPENCLAW_DEBUG_MODEL_PAYLOAD: "detail",
+          OPENCLAW_DEBUG_SSE: "summary",
+          NODE_OPTIONS: "--max-old-space-size=4096",
+        },
+        timelinePath: "/tmp/openclaw-whatsapp-timeline.jsonl",
+        tracePath: "/tmp/openclaw-whatsapp-trace.jsonl",
+      }),
+    ).toEqual({
+      NODE_OPTIONS: "--max-old-space-size=4096 --heapsnapshot-signal=SIGUSR2",
+      OPENCLAW_DIAGNOSTICS: "timeline",
+      OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: "/tmp/openclaw-whatsapp-timeline.jsonl",
+      OPENCLAW_DEBUG_MODEL_PAYLOAD: "detail",
+      OPENCLAW_DEBUG_MODEL_TRANSPORT: "1",
+      OPENCLAW_DEBUG_SSE: "summary",
+      OPENCLAW_QA_WHATSAPP_TRACE: "1",
+      OPENCLAW_QA_WHATSAPP_TRACE_PATH: "/tmp/openclaw-whatsapp-trace.jsonl",
+    });
+  });
+
+  it("preserves gateway debug artifacts for model transport diagnostics", () => {
+    expect(
+      __testing.shouldPreserveWhatsAppGatewayDebugArtifacts({
+        OPENCLAW_QA_WHATSAPP_MODEL_TRANSPORT_DEBUG: "0",
+      }),
+    ).toBe(false);
+    expect(
+      __testing.shouldPreserveWhatsAppGatewayDebugArtifacts({
+        OPENCLAW_QA_WHATSAPP_MODEL_TRANSPORT_DEBUG: "1",
+      }),
+    ).toBe(true);
+  });
+
+  it("detects complete heap snapshot files before copying", async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-wa-heap-test-"));
+    try {
+      const completePath = path.join(tempRoot, "complete.heapsnapshot");
+      const partialPath = path.join(tempRoot, "partial.heapsnapshot");
+      await fs.writeFile(completePath, '{"snapshot":{},"nodes":[],"edges":[],"strings":[]}', "utf8");
+      await fs.writeFile(partialPath, '{"snapshot":{},"nodes":[],"edges":[],"strings":[', "utf8");
+
+      await expect(
+        __testing.heapSnapshotLooksComplete(completePath, (await fs.stat(completePath)).size),
+      ).resolves.toBe(true);
+      await expect(
+        __testing.heapSnapshotLooksComplete(partialPath, (await fs.stat(partialPath)).size),
+      ).resolves.toBe(false);
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true });
+    }
   });
 
   it("fails explicitly requested group scenarios when group credentials are missing", () => {

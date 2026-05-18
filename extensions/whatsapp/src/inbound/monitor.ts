@@ -1,3 +1,4 @@
+import { appendFile } from "node:fs/promises";
 import type {
   AnyMessageContent,
   MiscMessageGenerationOptions,
@@ -12,6 +13,7 @@ import { createInboundDebouncer } from "openclaw/plugin-sdk/channel-inbound-debo
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { resolveWhatsAppAccount } from "../accounts.js";
 import { readWebSelfIdentityForDecision, WhatsAppAuthUnstableError } from "../auth-store.js";
 import { getPrimaryIdentityId, resolveComparableIdentity } from "../identity.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
@@ -55,6 +57,8 @@ const LOGGED_OUT_STATUS = DisconnectReason?.loggedOut ?? 401;
 const RECONNECT_IN_PROGRESS_ERROR = "no active socket - reconnection in progress";
 const GROUP_META_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const INBOUND_CLOSE_DRAIN_TIMEOUT_MS = 5_000;
+const WHATSAPP_QA_TRACE_ENV = "OPENCLAW_QA_WHATSAPP_TRACE";
+const WHATSAPP_QA_TRACE_PATH_ENV = "OPENCLAW_QA_WHATSAPP_TRACE_PATH";
 export const WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES = 500;
 
 type WhatsAppGroupMetadataCacheEntry = {
@@ -110,8 +114,42 @@ function logWhatsAppVerbose(enabled: boolean | undefined, message: string) {
   defaultRuntime.log(message);
 }
 
+function isQaTraceEnabled(): boolean {
+  const value = process.env[WHATSAPP_QA_TRACE_ENV]?.trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes";
+}
+
 function isGroupJid(jid: string): boolean {
   return (typeof isJidGroup === "function" ? isJidGroup(jid) : jid.endsWith("@g.us")) === true;
+}
+
+function jidKind(jid: string | undefined): "group" | "direct" | "status" | "unknown" {
+  if (!jid) {
+    return "unknown";
+  }
+  if (isGroupJid(jid)) {
+    return "group";
+  }
+  if (jid.endsWith("@status") || jid.endsWith("@broadcast")) {
+    return "status";
+  }
+  return "direct";
+}
+
+function traceWhatsAppQaEvent(event: Record<string, unknown>): void {
+  const tracePath = process.env[WHATSAPP_QA_TRACE_PATH_ENV]?.trim();
+  if (!tracePath && !isQaTraceEnabled()) {
+    return;
+  }
+  const line = `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`;
+  if (tracePath) {
+    void appendFile(tracePath, line).catch((error) => {
+      defaultRuntime.log(`Failed to write WhatsApp QA trace: ${String(error)}`);
+    });
+  }
+  if (isQaTraceEnabled()) {
+    defaultRuntime.log(`[whatsapp-qa-trace] ${line.trimEnd()}`);
+  }
 }
 
 function recordAcceptedInboundActivity(accountId: string): void {
@@ -167,6 +205,35 @@ type MonitorWebInboxOptions = {
   /** Shared group metadata cache used only for inbound metadata fallback after fetch failures. */
   groupMetadataCache?: WhatsAppGroupMetadataCache;
 };
+
+function hasConfiguredGroupEntries(value: unknown): boolean {
+  return (
+    Boolean(value) &&
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.keys(value).length > 0
+  );
+}
+
+function hasConfiguredGroupAllowFrom(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0;
+}
+
+function shouldHydrateParticipatingGroupsOnConnect(params: {
+  cfg: OpenClawConfig;
+  accountId: string;
+}): boolean {
+  const account = resolveWhatsAppAccount({
+    cfg: params.cfg,
+    accountId: params.accountId,
+  });
+  return (
+    account.groupPolicy === "open" ||
+    hasConfiguredGroupAllowFrom(account.groupAllowFrom) ||
+    hasConfiguredGroupEntries(account.groups)
+  );
+}
 
 export async function attachWebInboxToSocket(
   options: MonitorWebInboxOptions & {
@@ -282,7 +349,21 @@ export async function attachWebInboxToSocket(
         }
         try {
           if (entries.length === 1) {
+            traceWhatsAppQaEvent({
+              phase: "on_message_start",
+              accountId: last.accountId,
+              chatType: last.chatType,
+              batched: false,
+              entries: entries.length,
+            });
             await options.onMessage(last);
+            traceWhatsAppQaEvent({
+              phase: "on_message_done",
+              accountId: last.accountId,
+              chatType: last.chatType,
+              batched: false,
+              entries: entries.length,
+            });
             await finalizeInboundDedupe(entries);
             return;
           }
@@ -303,7 +384,21 @@ export async function attachWebInboxToSocket(
             mentionedJids: mentioned.size > 0 ? Array.from(mentioned) : undefined,
             isBatched: true,
           };
+          traceWhatsAppQaEvent({
+            phase: "on_message_start",
+            accountId: combinedMessage.accountId,
+            chatType: combinedMessage.chatType,
+            batched: true,
+            entries: entries.length,
+          });
           await options.onMessage(combinedMessage);
+          traceWhatsAppQaEvent({
+            phase: "on_message_done",
+            accountId: combinedMessage.accountId,
+            chatType: combinedMessage.chatType,
+            batched: true,
+            entries: entries.length,
+          });
           await finalizeInboundDedupe(entries);
         } catch (error) {
           await finalizeInboundDedupe(entries, error);
@@ -356,12 +451,32 @@ export async function attachWebInboxToSocket(
       const currentSock = getCurrentSock();
       if (currentSock) {
         try {
+          traceWhatsAppQaEvent({
+            phase: "outbound_send_start",
+            attempt,
+            accountId: options.accountId,
+            jidKind: jidKind(jid),
+            payloadKind: "text" in content ? "text" : "media",
+          });
           const result = sendOptions
             ? await currentSock.sendMessage(jid, content, sendOptions)
             : await currentSock.sendMessage(jid, content);
+          traceWhatsAppQaEvent({
+            phase: "outbound_send_done",
+            attempt,
+            accountId: options.accountId,
+            jidKind: jidKind(jid),
+          });
           rememberOutboundMessage(jid, result);
           return result;
         } catch (err) {
+          traceWhatsAppQaEvent({
+            phase: "outbound_send_error",
+            attempt,
+            accountId: options.accountId,
+            jidKind: jidKind(jid),
+            retryable: shouldRetryDisconnect() && isRetryableSendDisconnectError(err),
+          });
           if (!shouldRetryDisconnect() || !isRetryableSendDisconnectError(err)) {
             throw err;
           }
@@ -800,6 +915,14 @@ export async function attachWebInboxToSocket(
       dedupeKey: inbound.id ? `${options.accountId}:${inbound.remoteJid}:${inbound.id}` : undefined,
     };
     const debounceKey = buildInboundDebounceKey(inboundMessage);
+    traceWhatsAppQaEvent({
+      phase: "inbound_enqueue",
+      accountId: inboundMessage.accountId,
+      chatType: inboundMessage.chatType,
+      bodyLength: inboundMessage.body.length,
+      hasMedia: Boolean(inboundMessage.mediaPath),
+      debounced: Boolean(debounceKey && inboundDebounceMs > 0),
+    });
     if (debounceKey) {
       inboundMessage.debounceKey = debounceKey;
       if (inboundDebounceMs > 0 && shouldDebounceInboundMessage(inboundMessage)) {
@@ -832,11 +955,25 @@ export async function attachWebInboxToSocket(
     if (upsert.type !== "notify" && upsert.type !== "append") {
       return;
     }
+    traceWhatsAppQaEvent({
+      phase: "messages_upsert",
+      accountId: options.accountId,
+      upsertType: upsert.type,
+      messageCount: upsert.messages?.length ?? 0,
+    });
     for (const msg of upsert.messages ?? []) {
       const inbound = await normalizeInboundMessage(msg);
       if (!inbound) {
         continue;
       }
+      traceWhatsAppQaEvent({
+        phase: "inbound_normalized",
+        accountId: options.accountId,
+        chatType: inbound.group ? "group" : "direct",
+        jidKind: jidKind(inbound.remoteJid),
+        messageIdPresent: Boolean(inbound.id),
+        fromMe: Boolean(msg.key?.fromMe),
+      });
 
       await maybeMarkInboundAsRead(inbound);
 
@@ -855,6 +992,13 @@ export async function attachWebInboxToSocket(
       if (!enriched) {
         continue;
       }
+      traceWhatsAppQaEvent({
+        phase: "inbound_enriched",
+        accountId: options.accountId,
+        chatType: inbound.group ? "group" : "direct",
+        bodyLength: enriched.body.length,
+        hasMedia: Boolean(enriched.mediaPath),
+      });
 
       const dedupeKey = inbound.id ? `${options.accountId}:${inbound.remoteJid}:${inbound.id}` : "";
       if (dedupeKey && !(await claimRecentInboundMessage(dedupeKey))) {
@@ -958,32 +1102,39 @@ export async function attachWebInboxToSocket(
     handleConnectionUpdate as unknown as (...args: unknown[]) => void,
   );
 
-  void (async () => {
-    try {
-      const groups = await sock.groupFetchAllParticipating();
-      for (const [jid, meta] of Object.entries(groups ?? {})) {
-        if (meta) {
-          rememberGroupMetadataCacheEntry(
-            groupMetadataCache,
-            jid,
-            summarizeGroupMetaForReconnectCache(meta),
-          );
+  if (
+    shouldHydrateParticipatingGroupsOnConnect({
+      cfg: options.cfg,
+      accountId: options.accountId,
+    })
+  ) {
+    void (async () => {
+      try {
+        const groups = await sock.groupFetchAllParticipating();
+        for (const [jid, meta] of Object.entries(groups ?? {})) {
+          if (meta) {
+            rememberGroupMetadataCacheEntry(
+              groupMetadataCache,
+              jid,
+              summarizeGroupMetaForReconnectCache(meta),
+            );
+          }
         }
+        logWhatsAppVerbose(
+          options.verbose,
+          `Hydrated ${Object.keys(groups ?? {}).length} participating groups on connect`,
+        );
+      } catch (err) {
+        const error = String(err);
+        inboundLogger.warn({ error }, "failed hydrating participating groups on connect");
+        inboundConsoleLog.warn(`Failed hydrating participating groups on connect: ${error}`);
+        logWhatsAppVerbose(
+          options.verbose,
+          `Failed to hydrate participating groups on connect: ${error}`,
+        );
       }
-      logWhatsAppVerbose(
-        options.verbose,
-        `Hydrated ${Object.keys(groups ?? {}).length} participating groups on connect`,
-      );
-    } catch (err) {
-      const error = String(err);
-      inboundLogger.warn({ error }, "failed hydrating participating groups on connect");
-      inboundConsoleLog.warn(`Failed hydrating participating groups on connect: ${error}`);
-      logWhatsAppVerbose(
-        options.verbose,
-        `Failed to hydrate participating groups on connect: ${error}`,
-      );
-    }
-  })();
+    })();
+  }
 
   const sendApi = createWebSendApi({
     sock: {

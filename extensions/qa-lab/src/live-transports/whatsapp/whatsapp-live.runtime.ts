@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { startWhatsAppQaDriverSession } from "@openclaw/whatsapp/api.js";
 import { normalizeE164 } from "openclaw/plugin-sdk/account-resolution";
@@ -30,6 +31,14 @@ import {
 } from "../shared/live-transport-scenarios.js";
 
 const execFileAsync = promisify(execFile);
+const DIAGNOSTICS_ENV = "OPENCLAW_DIAGNOSTICS";
+const DIAGNOSTICS_TIMELINE_PATH_ENV = "OPENCLAW_DIAGNOSTICS_TIMELINE_PATH";
+const MODEL_PAYLOAD_DEBUG_ENV = "OPENCLAW_DEBUG_MODEL_PAYLOAD";
+const MODEL_SSE_DEBUG_ENV = "OPENCLAW_DEBUG_SSE";
+const MODEL_TRANSPORT_DEBUG_ENV = "OPENCLAW_DEBUG_MODEL_TRANSPORT";
+const WHATSAPP_QA_TRACE_ENV = "OPENCLAW_QA_WHATSAPP_TRACE";
+const WHATSAPP_QA_TRACE_PATH_ENV = "OPENCLAW_QA_WHATSAPP_TRACE_PATH";
+const WHATSAPP_QA_MODEL_TRANSPORT_DEBUG_ENV = "OPENCLAW_QA_WHATSAPP_MODEL_TRANSPORT_DEBUG";
 
 export type WhatsAppQaRuntimeEnv = {
   driverAuthArchiveBase64: string;
@@ -94,6 +103,37 @@ type WhatsAppObservedMessageArtifact = {
   text?: string;
 };
 
+type WhatsAppQaScenarioTimings = {
+  channelReadyMs?: number;
+  gatewayStartMs?: number;
+  quietWindowMs?: number;
+  sendTextMs?: number;
+  waitForReplyMs?: number;
+};
+
+type WhatsAppQaGatewayRssSample = {
+  at: string;
+  gatewayProcessRssBytes: number;
+  label: string;
+};
+
+type WhatsAppQaGatewayHeapSnapshot = {
+  at: string;
+  bytes: number;
+  label: string;
+  path: string;
+};
+
+type WhatsAppQaGatewayTraceArtifact = {
+  bytes: number;
+  path: string;
+};
+
+type WhatsAppQaGatewayTimelineArtifact = {
+  bytes: number;
+  path: string;
+};
+
 type WhatsAppQaScenarioResult = {
   details: string;
   id: string;
@@ -101,6 +141,7 @@ type WhatsAppQaScenarioResult = {
   responseObservedAt?: string;
   rttMs?: number;
   status: "fail" | "pass" | "skip";
+  timings?: WhatsAppQaScenarioTimings;
   title: string;
 };
 
@@ -129,6 +170,12 @@ type WhatsAppQaSummary = {
     source: "convex" | "env";
   };
   finishedAt: string;
+  metrics?: {
+    gatewayHeapSnapshots?: WhatsAppQaGatewayHeapSnapshot[];
+    gatewayProcessRssSamples?: WhatsAppQaGatewayRssSample[];
+    gatewayTimeline?: WhatsAppQaGatewayTimelineArtifact;
+    gatewayTrace?: WhatsAppQaGatewayTraceArtifact;
+  };
   scenarios: WhatsAppQaScenarioResult[];
   startedAt: string;
   sutAccountId: string;
@@ -139,8 +186,10 @@ type WhatsAppCredentialLease = Awaited<
   ReturnType<typeof acquireQaCredentialLease<WhatsAppQaRuntimeEnv>>
 >;
 type WhatsAppCredentialHeartbeat = ReturnType<typeof startQaCredentialLeaseHeartbeat>;
+type WhatsAppQaGatewayHandle = Awaited<ReturnType<typeof startQaGatewayChild>>;
 
 const WHATSAPP_QA_CAPTURE_CONTENT_ENV = "OPENCLAW_QA_WHATSAPP_CAPTURE_CONTENT";
+const WHATSAPP_QA_GATEWAY_HEAP_CHECKPOINTS_ENV = "OPENCLAW_QA_GATEWAY_HEAP_CHECKPOINTS";
 const QA_REDACT_PUBLIC_METADATA_ENV = "OPENCLAW_QA_REDACT_PUBLIC_METADATA";
 const WHATSAPP_QA_TRANSIENT_DRIVER_ATTEMPTS = 5;
 const WHATSAPP_QA_READY_TIMEOUT_MS = 150_000;
@@ -221,6 +270,41 @@ export const WHATSAPP_QA_STANDARD_SCENARIO_IDS = collectLiveTransportStandardSce
 function isTruthyOptIn(value: string | undefined) {
   const normalized = value?.trim().toLowerCase();
   return normalized === "1" || normalized === "true" || normalized === "yes";
+}
+
+function appendNodeOption(raw: string | undefined, option: string) {
+  const parts = (raw ?? "").split(/\s+/u).filter(Boolean);
+  return parts.includes(option) ? parts.join(" ") : [...parts, option].join(" ");
+}
+
+function buildWhatsAppGatewayRuntimeEnvPatch(params: {
+  env?: NodeJS.ProcessEnv;
+  timelinePath?: string;
+  tracePath?: string;
+} = {}): NodeJS.ProcessEnv | undefined {
+  const env = params.env ?? process.env;
+  const patch: NodeJS.ProcessEnv = {};
+  if (isTruthyOptIn(env[WHATSAPP_QA_GATEWAY_HEAP_CHECKPOINTS_ENV])) {
+    patch.NODE_OPTIONS = appendNodeOption(env.NODE_OPTIONS, "--heapsnapshot-signal=SIGUSR2");
+  }
+  if (isTruthyOptIn(env[WHATSAPP_QA_TRACE_ENV]) && params.tracePath) {
+    patch[WHATSAPP_QA_TRACE_ENV] = "1";
+    patch[WHATSAPP_QA_TRACE_PATH_ENV] = params.tracePath;
+    if (params.timelinePath) {
+      patch[DIAGNOSTICS_ENV] = env[DIAGNOSTICS_ENV]?.trim() || "timeline";
+      patch[DIAGNOSTICS_TIMELINE_PATH_ENV] = params.timelinePath;
+    }
+  }
+  if (isTruthyOptIn(env[WHATSAPP_QA_MODEL_TRANSPORT_DEBUG_ENV])) {
+    patch[MODEL_TRANSPORT_DEBUG_ENV] = "1";
+    patch[MODEL_PAYLOAD_DEBUG_ENV] = env[MODEL_PAYLOAD_DEBUG_ENV]?.trim() || "summary";
+    patch[MODEL_SSE_DEBUG_ENV] = env[MODEL_SSE_DEBUG_ENV]?.trim() || "events";
+  }
+  return Object.keys(patch).length > 0 ? patch : undefined;
+}
+
+function shouldPreserveWhatsAppGatewayDebugArtifacts(env: NodeJS.ProcessEnv = process.env) {
+  return isTruthyOptIn(env[WHATSAPP_QA_MODEL_TRANSPORT_DEBUG_ENV]);
 }
 
 function resolveEnvValue(env: NodeJS.ProcessEnv, key: (typeof WHATSAPP_QA_ENV_KEYS)[number]) {
@@ -306,6 +390,12 @@ function findScenarios(ids?: string[]) {
   });
 }
 
+const WHATSAPP_QA_DENIED_MODEL_TOOLS = ["session_status", "sessions_*", "web_search"];
+
+function mergeDeniedModelTools(existing?: string[]): string[] {
+  return [...new Set([...(existing ?? []), ...WHATSAPP_QA_DENIED_MODEL_TOOLS])];
+}
+
 function buildWhatsAppQaConfig(
   baseCfg: OpenClawConfig,
   params: {
@@ -317,8 +407,61 @@ function buildWhatsAppQaConfig(
   },
 ): OpenClawConfig {
   const pluginAllow = [...new Set([...(baseCfg.plugins?.allow ?? []), "whatsapp"])];
+  const defaultModels = baseCfg.agents?.defaults?.models;
+  const models = defaultModels
+    ? Object.fromEntries(
+        Object.entries(defaultModels).map(([modelRef, modelCfg]) => [
+          modelRef,
+          {
+            ...modelCfg,
+            agentRuntime: { id: "pi" },
+            params: {
+              ...modelCfg.params,
+              thinking: "off",
+            },
+          },
+        ]),
+      )
+    : undefined;
   return {
     ...baseCfg,
+    agents: {
+      ...baseCfg.agents,
+      defaults: {
+        ...baseCfg.agents?.defaults,
+        ...(models ? { models } : {}),
+        heartbeat: {
+          ...baseCfg.agents?.defaults?.heartbeat,
+          every: "0m",
+        },
+        skipBootstrap: true,
+        thinkingDefault: "off",
+      },
+      list: baseCfg.agents?.list?.map((agent) => ({
+        ...agent,
+        heartbeat: {
+          ...agent.heartbeat,
+          every: "0m",
+        },
+        tools: {
+          ...agent.tools,
+          profile: "messaging",
+          deny: mergeDeniedModelTools(agent.tools?.deny),
+        },
+      })),
+    },
+    tools: {
+      ...baseCfg.tools,
+      profile: "messaging",
+      deny: mergeDeniedModelTools(baseCfg.tools?.deny),
+      web: {
+        ...baseCfg.tools?.web,
+        search: {
+          ...baseCfg.tools?.web?.search,
+          enabled: false,
+        },
+      },
+    },
     plugins: {
       ...baseCfg.plugins,
       allow: pluginAllow,
@@ -497,6 +640,109 @@ export async function unpackWhatsAppAuthArchive(params: {
   return authDir;
 }
 
+function sanitizeWhatsAppGatewayCheckpointLabel(label: string) {
+  return label.replace(/[^a-zA-Z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "") || "checkpoint";
+}
+
+async function listWhatsAppGatewayHeapSnapshotFiles(tempRoot: string) {
+  const entries = await fs.readdir(tempRoot, { withFileTypes: true }).catch(() => []);
+  const files = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".heapsnapshot")) {
+      continue;
+    }
+    const pathName = path.join(tempRoot, entry.name);
+    const stats = await fs.stat(pathName).catch(() => null);
+    if (stats) {
+      files.push({ pathName, mtimeMs: stats.mtimeMs, size: stats.size });
+    }
+  }
+  return files.toSorted((left, right) => left.mtimeMs - right.mtimeMs);
+}
+
+async function waitForStableFileSize(pathName: string) {
+  let lastSize = -1;
+  let stableObservations = 0;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const stats = await fs.stat(pathName).catch(() => null);
+    if (stats && stats.size > 0 && stats.size === lastSize) {
+      stableObservations += 1;
+    } else {
+      stableObservations = 0;
+    }
+    if (
+      stats &&
+      stats.size > 0 &&
+      stableObservations >= 3 &&
+      (await heapSnapshotLooksComplete(pathName, stats.size))
+    ) {
+      return stats.size;
+    }
+    lastSize = stats?.size ?? -1;
+    await sleep(250);
+  }
+  const stats = await fs.stat(pathName);
+  return stats.size;
+}
+
+async function heapSnapshotLooksComplete(pathName: string, size: number) {
+  if (size <= 0) {
+    return false;
+  }
+  const handle = await fs.open(pathName, "r");
+  try {
+    const length = Math.min(2048, size);
+    const buffer = Buffer.alloc(length);
+    await handle.read(buffer, 0, length, size - length);
+    return buffer.toString("utf8").trimEnd().endsWith("]}");
+  } finally {
+    await handle.close();
+  }
+}
+
+async function captureWhatsAppGatewayHeapSnapshotCheckpoint(params: {
+  gateway: WhatsAppQaGatewayHandle;
+  outputDir: string;
+  label: string;
+}): Promise<WhatsAppQaGatewayHeapSnapshot | undefined> {
+  const before = new Set(
+    (await listWhatsAppGatewayHeapSnapshotFiles(params.gateway.tempRoot)).map(
+      (file) => file.pathName,
+    ),
+  );
+  params.gateway.signalProcess("SIGUSR2");
+  let snapshotPath: string | undefined;
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const next = (await listWhatsAppGatewayHeapSnapshotFiles(params.gateway.tempRoot)).filter(
+      (file) => !before.has(file.pathName),
+    );
+    snapshotPath = next.at(-1)?.pathName;
+    if (snapshotPath) {
+      break;
+    }
+    await sleep(250);
+  }
+  if (!snapshotPath) {
+    return undefined;
+  }
+
+  const bytes = await waitForStableFileSize(snapshotPath);
+  const snapshotsDir = path.join(params.outputDir, "artifacts", "gateway-heap-snapshots");
+  await fs.mkdir(snapshotsDir, { recursive: true });
+  const relativePath = path.join(
+    "artifacts",
+    "gateway-heap-snapshots",
+    `${sanitizeWhatsAppGatewayCheckpointLabel(params.label)}.heapsnapshot`,
+  );
+  await fs.copyFile(snapshotPath, path.join(params.outputDir, relativePath));
+  return {
+    label: params.label,
+    at: new Date().toISOString(),
+    path: relativePath,
+    bytes,
+  };
+}
+
 function messageMatches(message: WhatsAppObservedMessage, matchText: string | RegExp) {
   return typeof matchText === "string"
     ? message.text.includes(matchText)
@@ -540,16 +786,24 @@ async function startWhatsAppQaDriverSessionWithRetry(params: { authDir: string }
 }
 
 async function runWhatsAppScenario(params: {
+  captureGatewayHeapCheckpoint?: (
+    gateway: WhatsAppQaGatewayHandle,
+    label: string,
+  ) => Promise<void>;
   driver: WhatsAppQaDriverSession;
   driverPhoneE164: string;
   gatewayDebugDirPath: string;
+  gatewayTracePath?: string;
+  gatewayTimelinePath?: string;
   observedMessages: WhatsAppObservedMessage[];
   providerMode: ReturnType<typeof normalizeQaProviderMode>;
+  preserveGatewayDebugArtifacts?: boolean;
   primaryModel: string;
   alternateModel: string;
   fastMode?: boolean;
   repoRoot: string;
   scenario: WhatsAppQaScenarioDefinition;
+  sampleGatewayProcessRss?: (gateway: WhatsAppQaGatewayHandle, label: string) => void;
   sutAccountId: string;
   sutAuthDir: string;
   sutPhoneE164: string;
@@ -563,6 +817,7 @@ async function runWhatsAppScenario(params: {
   const allowFrom =
     scenarioRun.configMode === "allowlist" ? [params.driverPhoneE164] : ["+15550000000"];
   const dmPolicy = scenarioRun.configMode === "allowlist" ? "allowlist" : "pairing";
+  const gatewayStartStartedAtMs = Date.now();
   const gatewayHarness = await startQaLiveLaneGateway({
     repoRoot: params.repoRoot,
     transport: {
@@ -580,6 +835,10 @@ async function runWhatsAppScenario(params: {
     alternateModel: params.alternateModel,
     fastMode: params.fastMode,
     controlUiEnabled: false,
+    runtimeEnvPatch: buildWhatsAppGatewayRuntimeEnvPatch({
+      timelinePath: params.gatewayTimelinePath,
+      tracePath: params.gatewayTracePath,
+    }),
     mutateConfig: (cfg) =>
       buildWhatsAppQaConfig(cfg, {
         allowFrom,
@@ -589,13 +848,28 @@ async function runWhatsAppScenario(params: {
         sutAccountId: params.sutAccountId,
       }),
   });
+  const gatewayStartMs = Date.now() - gatewayStartStartedAtMs;
+  params.sampleGatewayProcessRss?.(
+    gatewayHarness.gateway,
+    `${params.scenario.id}:gateway-start`,
+  );
   let preservedGatewayDebug = false;
   try {
+    const channelReadyStartedAtMs = Date.now();
     await waitForWhatsAppChannelStable(gatewayHarness.gateway, params.sutAccountId);
+    const channelReadyMs = Date.now() - channelReadyStartedAtMs;
+    params.sampleGatewayProcessRss?.(gatewayHarness.gateway, `${params.scenario.id}:ready`);
+    await params.captureGatewayHeapCheckpoint?.(
+      gatewayHarness.gateway,
+      `${params.scenario.id}:ready`,
+    );
+    let quietWindowMs: number | undefined;
     if (scenarioRun.quietInput) {
       const quietStartedAt = new Date();
+      const quietStartedAtMs = quietStartedAt.getTime();
       await params.driver.sendText(target, scenarioRun.quietInput);
       await new Promise((resolve) => setTimeout(resolve, scenarioRun.quietWindowMs ?? 5_000));
+      quietWindowMs = Date.now() - quietStartedAtMs;
       const unexpectedReply = params.driver.getObservedMessages().find((message) => {
         if (new Date(message.observedAt).getTime() < quietStartedAt.getTime()) {
           return false;
@@ -612,16 +886,34 @@ async function runWhatsAppScenario(params: {
       }
     }
     const requestStartedAt = new Date();
+    const requestStartedAtMs = requestStartedAt.getTime();
+    params.sampleGatewayProcessRss?.(gatewayHarness.gateway, `${params.scenario.id}:before-send`);
+    const sendTextStartedAtMs = Date.now();
     await params.driver.sendText(target, scenarioRun.input);
+    const sendTextMs = Date.now() - sendTextStartedAtMs;
     if (!scenarioRun.expectReply) {
+      const waitStartedAtMs = Date.now();
       await new Promise((resolve) => setTimeout(resolve, params.scenario.timeoutMs));
+      params.sampleGatewayProcessRss?.(gatewayHarness.gateway, `${params.scenario.id}:no-reply`);
+      await params.captureGatewayHeapCheckpoint?.(
+        gatewayHarness.gateway,
+        `${params.scenario.id}:no-reply`,
+      );
       return {
         id: params.scenario.id,
         title: params.scenario.title,
         status: "pass" as const,
         details: "no reply",
+        timings: {
+          channelReadyMs,
+          gatewayStartMs,
+          ...(quietWindowMs === undefined ? {} : { quietWindowMs }),
+          sendTextMs,
+          waitForReplyMs: Date.now() - waitStartedAtMs,
+        },
       };
     }
+    const waitStartedAtMs = Date.now();
     const reply = await params.driver.waitForMessage({
       timeoutMs: params.scenario.timeoutMs,
       match: (message) =>
@@ -638,7 +930,13 @@ async function runWhatsAppScenario(params: {
     };
     params.observedMessages.push(observed);
     const responseObservedAt = new Date(reply.observedAt);
-    const rttMs = responseObservedAt.getTime() - requestStartedAt.getTime();
+    const waitForReplyMs = Date.now() - waitStartedAtMs;
+    const rttMs = responseObservedAt.getTime() - requestStartedAtMs;
+    params.sampleGatewayProcessRss?.(gatewayHarness.gateway, `${params.scenario.id}:reply`);
+    await params.captureGatewayHeapCheckpoint?.(
+      gatewayHarness.gateway,
+      `${params.scenario.id}:reply`,
+    );
     return {
       id: params.scenario.id,
       title: params.scenario.title,
@@ -647,6 +945,13 @@ async function runWhatsAppScenario(params: {
       rttMs,
       requestStartedAt: requestStartedAt.toISOString(),
       responseObservedAt: responseObservedAt.toISOString(),
+      timings: {
+        channelReadyMs,
+        gatewayStartMs,
+        ...(quietWindowMs === undefined ? {} : { quietWindowMs }),
+        sendTextMs,
+        waitForReplyMs,
+      },
     };
   } catch (error) {
     preservedGatewayDebug = true;
@@ -656,7 +961,13 @@ async function runWhatsAppScenario(params: {
     throw error;
   } finally {
     if (!preservedGatewayDebug) {
-      await gatewayHarness.stop().catch(() => {});
+      const preserveToDir = params.preserveGatewayDebugArtifacts
+        ? path.join(
+            params.gatewayDebugDirPath,
+            sanitizeWhatsAppGatewayCheckpointLabel(params.scenario.id),
+          )
+        : undefined;
+      await gatewayHarness.stop(preserveToDir ? { preserveToDir } : undefined).catch(() => {});
     }
   }
 }
@@ -675,6 +986,23 @@ function toObservedWhatsAppArtifacts(params: {
     scenarioTitle: message.scenarioTitle,
     text: params.includeContent ? message.text : undefined,
   }));
+}
+
+function formatWhatsAppScenarioTimings(timings: WhatsAppQaScenarioTimings | undefined) {
+  if (!timings) {
+    return undefined;
+  }
+  const entries: Array<[string, number | undefined]> = [
+    ["gatewayStart", timings.gatewayStartMs],
+    ["channelReady", timings.channelReadyMs],
+    ["quietWindow", timings.quietWindowMs],
+    ["sendText", timings.sendTextMs],
+    ["waitForReply", timings.waitForReplyMs],
+  ];
+  const parts = entries
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number")
+    .map(([label, value]) => `${label}=${Math.max(0, Math.round(value))}ms`);
+  return parts.length > 0 ? parts.join(", ") : undefined;
 }
 
 function renderWhatsAppQaMarkdown(params: {
@@ -712,6 +1040,10 @@ function renderWhatsAppQaMarkdown(params: {
     lines.push(`- Details: ${scenario.details}`);
     if (scenario.rttMs !== undefined) {
       lines.push(`- RTT: ${scenario.rttMs}ms`);
+    }
+    const timingSummary = formatWhatsAppScenarioTimings(scenario.timings);
+    if (timingSummary) {
+      lines.push(`- Timing: ${timingSummary}`);
     }
     lines.push("");
   }
@@ -787,13 +1119,54 @@ export async function runWhatsAppQaLive(params: {
   const observedMessages: WhatsAppObservedMessage[] = [];
   const scenarioResults: WhatsAppQaScenarioResult[] = [];
   const cleanupIssues: string[] = [];
+  const gatewayProcessRssSamples: WhatsAppQaGatewayRssSample[] = [];
+  const gatewayHeapSnapshots: WhatsAppQaGatewayHeapSnapshot[] = [];
+  const gatewayTraceRelativePath = path.join(
+    "artifacts",
+    "gateway-trace",
+    "whatsapp-gateway-trace.jsonl",
+  );
+  const gatewayTracePath = path.join(outputDir, gatewayTraceRelativePath);
+  const gatewayTimelineRelativePath = path.join(
+    "artifacts",
+    "gateway-trace",
+    "whatsapp-gateway-timeline.jsonl",
+  );
+  const gatewayTimelinePath = path.join(outputDir, gatewayTimelineRelativePath);
   const gatewayDebugDirPath = path.join(outputDir, "gateway-debug");
   let preservedGatewayDebugArtifacts = false;
+  const preserveSuccessfulGatewayDebugArtifacts = shouldPreserveWhatsAppGatewayDebugArtifacts();
   let credentialLease: WhatsAppCredentialLease | undefined;
   let leaseHeartbeat: WhatsAppCredentialHeartbeat | undefined;
   let runtimeEnv: WhatsAppQaRuntimeEnv | undefined;
   let tempAuthRoot: string | undefined;
   let driver: WhatsAppQaDriverSession | undefined;
+  const sampleGatewayProcessRss = (gateway: WhatsAppQaGatewayHandle, label: string) => {
+    const gatewayProcessRssBytes = gateway.getProcessRssBytes?.() ?? null;
+    if (gatewayProcessRssBytes !== null) {
+      gatewayProcessRssSamples.push({
+        label,
+        at: new Date().toISOString(),
+        gatewayProcessRssBytes,
+      });
+    }
+  };
+  const captureGatewayHeapCheckpoint = async (gateway: WhatsAppQaGatewayHandle, label: string) => {
+    if (!isTruthyOptIn(process.env[WHATSAPP_QA_GATEWAY_HEAP_CHECKPOINTS_ENV])) {
+      return;
+    }
+    const snapshot = await captureWhatsAppGatewayHeapSnapshotCheckpoint({
+      gateway,
+      outputDir,
+      label,
+    });
+    if (snapshot) {
+      gatewayHeapSnapshots.push(snapshot);
+    }
+  };
+  if (isTruthyOptIn(process.env[WHATSAPP_QA_TRACE_ENV])) {
+    await fs.mkdir(path.dirname(gatewayTracePath), { recursive: true });
+  }
 
   try {
     credentialLease = await acquireQaCredentialLease({
@@ -844,18 +1217,26 @@ export async function runWhatsAppQaLive(params: {
             driver: activeDriver,
             driverPhoneE164: runtimeEnv.driverPhoneE164,
             gatewayDebugDirPath,
+            gatewayTracePath,
+            gatewayTimelinePath,
             observedMessages,
             providerMode,
+            preserveGatewayDebugArtifacts: preserveSuccessfulGatewayDebugArtifacts,
             primaryModel,
             alternateModel,
             fastMode: params.fastMode,
+            captureGatewayHeapCheckpoint,
             groupJid: runtimeEnv.groupJid,
             repoRoot,
             scenario,
+            sampleGatewayProcessRss,
             sutAccountId,
             sutAuthDir,
             sutPhoneE164: runtimeEnv.sutPhoneE164,
           });
+          if (preserveSuccessfulGatewayDebugArtifacts) {
+            preservedGatewayDebugArtifacts = true;
+          }
           scenarioResults.push(
             driverAttempt > 1
               ? {
@@ -957,6 +1338,27 @@ export async function runWhatsAppQaLive(params: {
   const passed = scenarioResults.filter((entry) => entry.status === "pass").length;
   const failed = scenarioResults.filter((entry) => entry.status === "fail").length;
   const skipped = scenarioResults.filter((entry) => entry.status === "skip").length;
+  const gatewayTraceStats = await fs.stat(gatewayTracePath).catch(() => null);
+  const gatewayTrace =
+    gatewayTraceStats && gatewayTraceStats.size > 0
+      ? {
+          path: gatewayTraceRelativePath,
+          bytes: gatewayTraceStats.size,
+        }
+      : undefined;
+  const gatewayTimelineStats = await fs.stat(gatewayTimelinePath).catch(() => null);
+  const gatewayTimeline =
+    gatewayTimelineStats && gatewayTimelineStats.size > 0
+      ? {
+          path: gatewayTimelineRelativePath,
+          bytes: gatewayTimelineStats.size,
+        }
+      : undefined;
+  const hasGatewayMetrics =
+    gatewayProcessRssSamples.length > 0 ||
+    gatewayHeapSnapshots.length > 0 ||
+    Boolean(gatewayTimeline) ||
+    Boolean(gatewayTrace);
   const summary: WhatsAppQaSummary = {
     credentials: credentialLease
       ? {
@@ -978,6 +1380,16 @@ export async function runWhatsAppQaLive(params: {
     startedAt,
     finishedAt,
     cleanupIssues,
+    ...(hasGatewayMetrics
+      ? {
+          metrics: {
+            ...(gatewayProcessRssSamples.length > 0 ? { gatewayProcessRssSamples } : {}),
+            ...(gatewayHeapSnapshots.length > 0 ? { gatewayHeapSnapshots } : {}),
+            ...(gatewayTimeline ? { gatewayTimeline } : {}),
+            ...(gatewayTrace ? { gatewayTrace } : {}),
+          },
+        }
+      : {}),
     counts: {
       total: scenarioResults.length,
       passed,
@@ -1025,13 +1437,18 @@ export async function runWhatsAppQaLive(params: {
 export const __testing = {
   assertSafeArchiveEntries,
   appendPreScenarioFailureResults,
+  buildWhatsAppGatewayRuntimeEnvPatch,
   buildWhatsAppQaConfig,
   createMissingGroupJidScenarioResult,
   findScenarios,
+  formatWhatsAppScenarioTimings,
+  heapSnapshotLooksComplete,
   isTransientWhatsAppQaDriverError,
   parseWhatsAppQaCredentialPayload,
+  renderWhatsAppQaMarkdown,
   resolveWhatsAppQaRuntimeEnv,
   resolveWhatsAppMetadataRedaction,
+  shouldPreserveWhatsAppGatewayDebugArtifacts,
   toObservedWhatsAppArtifacts,
   unpackWhatsAppAuthArchive,
   WHATSAPP_QA_STANDARD_SCENARIO_IDS,
