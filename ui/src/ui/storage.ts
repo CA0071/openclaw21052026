@@ -161,7 +161,24 @@ function isHistoricalRoutedSessionKey(value: string | undefined): boolean {
   if (!trimmed) {
     return false;
   }
-  return /^agent:[^:]+:(?:[^:]+:)*(?:direct|group):.+$/u.test(trimmed);
+  const parts = trimmed.split(":");
+  if (parts[0] !== "agent" || !parts[1]) {
+    return false;
+  }
+  const [, , first, second, third, fourth] = parts;
+  if (first === "subagent" || first === "cron" || first === "custom") {
+    return false;
+  }
+  if (parts.length === 4) {
+    return first === "direct" && Boolean(second);
+  }
+  if (parts.length === 5) {
+    return Boolean(first) && (second === "direct" || second === "group") && Boolean(third);
+  }
+  if (parts.length === 6) {
+    return Boolean(first) && Boolean(second) && third === "direct" && Boolean(fourth);
+  }
+  return false;
 }
 
 function sanitizeRestoredSessionSelection(
