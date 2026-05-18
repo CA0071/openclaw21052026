@@ -6,7 +6,7 @@ import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { normalizeTelegramBotInfo, type TelegramBotInfo } from "./bot-info.js";
 import { fingerprintTelegramBotToken } from "./token-fingerprint.js";
 
-const STORE_VERSION = 1;
+const STORE_VERSION = 2;
 export const TELEGRAM_BOT_INFO_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 type TelegramBotInfoCacheState = {
