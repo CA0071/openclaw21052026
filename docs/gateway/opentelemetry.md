@@ -200,6 +200,15 @@ When any subkey is enabled, model and tool spans get bounded, redacted
 - `openclaw.talk.event.duration_ms` (histogram, attrs: same as `openclaw.talk.event`; emitted when a Talk event reports duration)
 - `openclaw.talk.audio.bytes` (histogram, attrs: same as `openclaw.talk.event`; emitted for Talk audio frame events that report byte length)
 
+### Skill usage
+
+- `openclaw.skill.used` (counter, attrs: `openclaw.skill.name`, `openclaw.skill.source`, `openclaw.skill.activation`, `openclaw.agent`)
+
+`openclaw.skill.activation` is `read` when a run reads a known `SKILL.md` file and
+`command` when a skill command dispatches a tool. `openclaw.skill.source` is
+bounded to `workspace`, `bundled`, or `unknown`. Raw skill file paths, command
+arguments, prompts, and tool outputs are not exported as attributes.
+
 ### Queues and sessions
 
 - `openclaw.queue.lane.enqueue` (counter, attrs: `openclaw.lane`)
@@ -284,6 +293,8 @@ heartbeat tick. For the config knob and defaults, see
   - On error: `openclaw.harness.phase`, `openclaw.errorCategory`, optional `openclaw.harness.cleanup_failed`
 - `openclaw.tool.execution`
   - `gen_ai.tool.name`, `openclaw.toolName`, `openclaw.errorCategory`, `openclaw.tool.params.*`
+- `openclaw.skill.used`
+  - `openclaw.skill.name`, `openclaw.skill.source`, `openclaw.skill.activation`, `openclaw.agent`, `openclaw.toolName`
 - `openclaw.exec`
   - `openclaw.exec.target`, `openclaw.exec.mode`, `openclaw.outcome`, `openclaw.failureKind`, `openclaw.exec.command_length`, `openclaw.exec.exit_code`, `openclaw.exec.timed_out`
 - `openclaw.webhook.processed`
@@ -330,6 +341,7 @@ to them directly without OTLP export.
 - `queue.lane.enqueue` / `queue.lane.dequeue`
 - `session.state` / `session.long_running` / `session.stalled` / `session.stuck`
 - `run.attempt` / `run.progress`
+- `skill.used`
 - `diagnostic.heartbeat` (aggregate counters: webhooks/queue/session)
 
 **Harness lifecycle**

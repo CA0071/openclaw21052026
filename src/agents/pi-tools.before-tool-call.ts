@@ -32,8 +32,11 @@ import { isPlainObject } from "../utils.js";
 import { copyChannelAgentToolMeta } from "./channel-tools.js";
 import { adjustedParamsByToolCallId } from "./pi-tools.before-tool-call.state.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
-import type { Skill } from "./skills/skill-contract.js";
-import type { SkillSnapshot } from "./skills/types.js";
+import {
+  resolveSkillTelemetrySource,
+  resolveSkillTelemetrySourceValue,
+} from "./skills/source.js";
+import type { SkillSnapshot, SkillTelemetrySource } from "./skills/types.js";
 import { normalizeToolName } from "./tool-policy.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -74,6 +77,12 @@ export type HookContext = {
     bridge: SandboxFsBridge;
   };
   skillsSnapshot?: SkillSnapshot;
+  skillCommand?: {
+    commandName: string;
+    skillName: string;
+    skillSource?: SkillTelemetrySource;
+    toolName?: string;
+  };
   workspaceDir?: string;
 };
 
@@ -103,9 +112,9 @@ const LOOP_WARNING_BUCKET_SIZE = 10;
 const MAX_LOOP_WARNING_KEYS = 256;
 
 type SkillUsageMatch = {
-  skill: Skill;
+  skillName: string;
+  skillSource: SkillTelemetrySource;
   activation: "read" | "command";
-  toolName?: string;
 };
 
 /**
@@ -131,13 +140,6 @@ function nonEmptyString(value: unknown): string | undefined {
   }
   const trimmed = value.trim();
   return trimmed ? trimmed : undefined;
-}
-
-function resolveSkillSourceForTelemetry(skill: Skill): "workspace" | "bundled" | "unknown" {
-  const direct = nonEmptyString((skill as { source?: unknown }).source);
-  const sourceInfo = (skill as { sourceInfo?: { source?: unknown } }).sourceInfo;
-  const source = direct ?? nonEmptyString(sourceInfo?.source);
-  return source === "workspace" || source === "bundled" ? source : "unknown";
 }
 
 function expandHomePath(value: string): string {
@@ -197,16 +199,6 @@ function pathMatchCandidates(value: string, workspaceDir?: string): Set<string> 
   return candidates;
 }
 
-function commandSkillNameFromParams(params: unknown): string | undefined {
-  if (!isPlainObject(params)) {
-    return undefined;
-  }
-  if (!nonEmptyString(params.commandName)) {
-    return undefined;
-  }
-  return nonEmptyString(params.skillName);
-}
-
 function readPathFromParams(params: unknown): string | undefined {
   if (!isPlainObject(params)) {
     return undefined;
@@ -214,21 +206,22 @@ function readPathFromParams(params: unknown): string | undefined {
   return nonEmptyString(params.path);
 }
 
-function findResolvedSkillByName(snapshot: SkillSnapshot | undefined, skillName: string) {
-  const resolvedSkills = snapshot?.resolvedSkills ?? [];
-  return resolvedSkills.find((skill) => skill.name === skillName);
-}
-
-function findSkillUsageByCommand(params: unknown, ctx?: HookContext): SkillUsageMatch | undefined {
-  const skillName = commandSkillNameFromParams(params);
-  if (!skillName) {
+function findSkillUsageByCommand(toolName: string, ctx?: HookContext): SkillUsageMatch | undefined {
+  const skillCommand = ctx?.skillCommand;
+  const commandName = nonEmptyString(skillCommand?.commandName);
+  const skillName = nonEmptyString(skillCommand?.skillName);
+  if (!commandName || !skillName) {
     return undefined;
   }
-  const resolvedSkill = findResolvedSkillByName(ctx?.skillsSnapshot, skillName);
-  if (!resolvedSkill) {
+  const expectedToolName = nonEmptyString(skillCommand?.toolName);
+  if (expectedToolName && normalizeToolName(expectedToolName) !== normalizeToolName(toolName)) {
     return undefined;
   }
-  return { skill: resolvedSkill, activation: "command" };
+  return {
+    skillName,
+    skillSource: resolveSkillTelemetrySourceValue(skillCommand?.skillSource),
+    activation: "command",
+  };
 }
 
 function findSkillUsageByRead(params: unknown, ctx?: HookContext): SkillUsageMatch | undefined {
@@ -246,7 +239,11 @@ function findSkillUsageByRead(params: unknown, ctx?: HookContext): SkillUsageMat
     const skillCandidates = pathMatchCandidates(skillPath, ctx?.workspaceDir);
     for (const candidate of readCandidates) {
       if (skillCandidates.has(candidate)) {
-        return { skill, activation: "read" };
+        return {
+          skillName: skill.name,
+          skillSource: resolveSkillTelemetrySource(skill),
+          activation: "read",
+        };
       }
     }
   }
@@ -258,7 +255,7 @@ function findSkillUsageMatch(params: {
   toolParams: unknown;
   ctx?: HookContext;
 }): SkillUsageMatch | undefined {
-  const commandUsage = findSkillUsageByCommand(params.toolParams, params.ctx);
+  const commandUsage = findSkillUsageByCommand(params.toolName, params.ctx);
   if (commandUsage) {
     return commandUsage;
   }
@@ -292,8 +289,8 @@ function emitSkillUsedDiagnostic(params: {
     ...(params.ctx?.sessionKey && { sessionKey: params.ctx.sessionKey }),
     ...(params.ctx?.sessionId && { sessionId: params.ctx.sessionId }),
     ...(trace && { trace }),
-    skillName: match.skill.name,
-    skillSource: resolveSkillSourceForTelemetry(match.skill),
+    skillName: match.skillName,
+    skillSource: match.skillSource,
     activation: match.activation,
     toolName: params.toolName,
     ...(params.toolCallId && { toolCallId: params.toolCallId }),

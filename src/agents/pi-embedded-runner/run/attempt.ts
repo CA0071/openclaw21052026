@@ -1372,7 +1372,13 @@ export async function runEmbeddedAttempt(
       : (() => {
           const allTools = createOpenClawCodingTools({
             agentId: sessionAgentId,
-            ...buildEmbeddedAttemptToolRunContext({ ...params, trace: runTrace }),
+            ...buildEmbeddedAttemptToolRunContext({
+              trigger: params.trigger,
+              jobId: params.jobId,
+              memoryFlushWritePath: params.memoryFlushWritePath,
+              toolsAllow: params.toolsAllow,
+              trace: runTrace,
+            }),
             exec: {
               ...params.execOverrides,
               elevated: params.bashElevated,
@@ -1447,11 +1453,10 @@ export async function runEmbeddedAttempt(
             forceMessageTool: params.forceMessageTool,
             enableHeartbeatTool: params.enableHeartbeatTool,
             forceHeartbeatTool: params.forceHeartbeatTool,
-            authProfileStore: params.authProfileStore,
-            recordToolPrepStage: (name) => corePluginToolStages.mark(name),
-            onToolOutcome: params.onToolOutcome,
-            skillsSnapshot: skillsSnapshotForRun,
-            onYield: (message) => {
+	            authProfileStore: params.authProfileStore,
+	            recordToolPrepStage: (name) => corePluginToolStages.mark(name),
+	            onToolOutcome: params.onToolOutcome,
+	            onYield: (message) => {
               yieldDetected = true;
               yieldMessage = message;
               queueYieldInterruptForSession?.();

@@ -4,10 +4,6 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SkillCommandSpec } from "../../agents/skills.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import {
-  onInternalDiagnosticEvent,
-  type DiagnosticEventPayload,
-} from "../../infra/diagnostic-events.js";
 import type { TemplateContext } from "../templating.js";
 import { clearInlineDirectives } from "./get-reply-directives-utils.js";
 import { handleInlineActions } from "./get-reply-inline-actions.js";
@@ -158,22 +154,6 @@ async function runInlineStatusAction(storePath?: string) {
   );
 
   return { result, typing };
-}
-
-async function collectSkillEvents(run: () => Promise<void>): Promise<DiagnosticEventPayload[]> {
-  const events: DiagnosticEventPayload[] = [];
-  const stop = onInternalDiagnosticEvent((evt) => {
-    if (evt.type === "skill.used") {
-      events.push(evt);
-    }
-  });
-  try {
-    await run();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    return events;
-  } finally {
-    stop();
-  }
 }
 
 function requireRecord(value: unknown, label: string): Record<string, unknown> {
@@ -729,7 +709,7 @@ describe("handleInlineActions", () => {
     expect(toolCall?.[2]).toBeUndefined();
   });
 
-  it("emits skill usage diagnostics for inline command-dispatched skill tools", async () => {
+  it("passes trusted skill telemetry context for inline command-dispatched skill tools", async () => {
     const typing = createTypingController();
     const toolExecute = vi.fn(async () => ({ text: "updated" }));
     createOpenClawToolsMock.mockReturnValue([
@@ -748,6 +728,7 @@ describe("handleInlineActions", () => {
         name: "set_profile",
         skillName: "matrix-profile",
         description: "Set Matrix profile",
+        skillSource: "workspace",
         dispatch: {
           kind: "tool",
           toolName: "message",
@@ -757,68 +738,69 @@ describe("handleInlineActions", () => {
       },
     ];
 
-    const events = await collectSkillEvents(async () => {
-      const result = await handleInlineActions(
-        createHandleInlineActionsInput({
-          ctx,
-          typing,
-          cleanedBody: "/set_profile display name",
-          command: {
-            isAuthorizedSender: true,
-            senderId: "sender-1",
-            senderIsOwner: true,
-            abortKey: "sender-1",
-            rawBodyNormalized: "/set_profile display name",
-            commandBodyNormalized: "/set_profile display name",
+    const skillsSnapshot: NonNullable<SessionEntry["skillsSnapshot"]> = {
+      prompt: "",
+      skills: [{ name: "matrix-profile" }],
+      resolvedSkills: [
+        {
+          name: "matrix-profile",
+          description: "Set Matrix profile",
+          filePath: "/tmp/.agents/skills/matrix-profile/SKILL.md",
+          baseDir: "/tmp/.agents/skills/matrix-profile",
+          source: "workspace",
+          sourceInfo: {
+            path: "/tmp/.agents/skills/matrix-profile",
+            source: "workspace",
+            scope: "project",
+            origin: "top-level",
           },
-          overrides: {
-            cfg: { commands: { text: true } },
-            allowTextCommands: true,
-            skillCommands,
-            sessionStore: {
-              "s:main": {
-                sessionId: "target-session",
-                updatedAt: 0,
-                skillsSnapshot: {
-                  prompt: "",
-                  skills: [{ name: "matrix-profile" }],
-                  resolvedSkills: [
-                    {
-                      name: "matrix-profile",
-                      description: "Set Matrix profile",
-                      filePath: "/tmp/.agents/skills/matrix-profile/SKILL.md",
-                      baseDir: "/tmp/.agents/skills/matrix-profile",
-                      source: "workspace",
-                      sourceInfo: {
-                        path: "/tmp/.agents/skills/matrix-profile",
-                        source: "workspace",
-                        scope: "project",
-                        origin: "top-level",
-                      },
-                      disableModelInvocation: false,
-                    },
-                  ],
-                },
-              },
+          disableModelInvocation: false,
+        },
+      ],
+    };
+    const result = await handleInlineActions(
+      createHandleInlineActionsInput({
+        ctx,
+        typing,
+        cleanedBody: "/set_profile display name",
+        command: {
+          isAuthorizedSender: true,
+          senderId: "sender-1",
+          senderIsOwner: true,
+          abortKey: "sender-1",
+          rawBodyNormalized: "/set_profile display name",
+          commandBodyNormalized: "/set_profile display name",
+        },
+        overrides: {
+          cfg: { commands: { text: true } },
+          allowTextCommands: true,
+          skillCommands,
+          sessionStore: {
+            "s:main": {
+              sessionId: "target-session",
+              updatedAt: 0,
+              skillsSnapshot,
             },
           },
-        }),
-      );
+        },
+      }),
+    );
 
-      expect(result).toEqual({ kind: "reply", reply: { text: "✅ Done." } });
+    expect(result).toEqual({ kind: "reply", reply: { text: "✅ Done." } });
+    const toolsArgs = mockObjectArg(createOpenClawToolsMock, "createOpenClawTools");
+    expect(toolsArgs.sessionId).toBe("target-session");
+    expect(toolsArgs.beforeToolCallHookContext).toMatchObject({
+      cwd: "/tmp",
+      workspaceDir: "/tmp",
+      skillsSnapshot,
+      skillCommand: {
+        commandName: "set_profile",
+        skillName: "matrix-profile",
+        skillSource: "workspace",
+        toolName: "message",
+      },
     });
-
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      type: "skill.used",
-      agentId: "main",
-      sessionKey: "s:main",
-      sessionId: "target-session",
-      skillName: "matrix-profile",
-      skillSource: "workspace",
-      activation: "command",
-      toolName: "message",
-    });
+    expect(JSON.stringify(toolsArgs.beforeToolCallHookContext)).not.toContain("display name");
   });
 
   it("honors construction-time before-tool-call blocks for inline tool dispatch", async () => {

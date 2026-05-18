@@ -563,26 +563,11 @@ describe("before_tool_call loop detection behavior", () => {
       agentId: "main",
       sessionKey: "session-key",
       runId: "run-1",
-      skillsSnapshot: {
-        prompt: "",
-        skills: [{ name: "qa-helper" }],
-        resolvedSkills: [
-          {
-            name: "qa-helper",
-            description: "Run focused QA commands.",
-            filePath: "/workspace/.agents/skills/qa-helper/SKILL.md",
-            baseDir: "/workspace/.agents/skills/qa-helper",
-            sourceInfo: {
-              path: "/workspace/.agents/skills/qa-helper",
-              source: "workspace",
-              scope: "project",
-              origin: "top-level",
-              baseDir: "/workspace/.agents/skills/qa-helper",
-            },
-            source: "workspace",
-            disableModelInvocation: false,
-          },
-        ],
+      skillCommand: {
+        commandName: "qa",
+        skillName: "qa-helper",
+        skillSource: "workspace",
+        toolName: "exec",
       },
       loopDetection: { enabled: false },
     });
@@ -590,7 +575,7 @@ describe("before_tool_call loop detection behavior", () => {
     await withSkillEvents(async (emitted, flush) => {
       await tool.execute(
         "tool-call-command-skill",
-        { skillName: "qa-helper", commandName: "qa", command: "test" },
+        { skillName: "spoofed-skill", commandName: "spoofed-command", command: "test" },
         undefined,
         undefined,
       );
@@ -605,6 +590,30 @@ describe("before_tool_call loop detection behavior", () => {
         toolName: "exec",
       });
       expect(JSON.stringify(emitted[0])).not.toContain("test");
+    });
+  });
+
+  it("does not emit command skill usage from tool params without trusted dispatch context", async () => {
+    const execute = vi.fn().mockResolvedValue({
+      content: [{ type: "text", text: "command done" }],
+    });
+    const tool = wrapToolWithBeforeToolCallHook({ name: "exec", execute } as any, {
+      agentId: "main",
+      sessionKey: "session-key",
+      runId: "run-1",
+      loopDetection: { enabled: false },
+    });
+
+    await withSkillEvents(async (emitted, flush) => {
+      await tool.execute(
+        "tool-call-command-skill",
+        { skillName: "qa-helper", commandName: "qa", command: "test" },
+        undefined,
+        undefined,
+      );
+      await flush();
+
+      expect(emitted).toHaveLength(0);
     });
   });
 
