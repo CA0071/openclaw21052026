@@ -31,7 +31,10 @@ import * as authBridge from "./auth-bridge.js";
 import { resolveCodexAppServerEnvApiKeyCacheKey } from "./auth-bridge.js";
 import type { CodexAppServerClientFactory } from "./client-factory.js";
 import { readCodexPluginConfig, resolveCodexAppServerRuntimeOptions } from "./config.js";
-import { CODEX_OPENCLAW_DYNAMIC_TOOL_NAMESPACE } from "./dynamic-tools.js";
+import {
+  CODEX_OPENCLAW_DYNAMIC_TOOL_NAMESPACE,
+  createCodexDynamicToolBridge,
+} from "./dynamic-tools.js";
 import * as elicitationBridge from "./elicitation-bridge.js";
 import {
   buildCodexPluginAppCacheKey,
@@ -825,7 +828,30 @@ describe("runCodexAppServerAttempt", () => {
     expect((await readCodexAppServerBinding(sessionFile))?.mcpServersFingerprint).toBeUndefined();
   });
 
-  it("passes auth profiles into Codex dynamic tool construction", async () => {
+  it("does not expose OpenClaw Tool Search controls through Codex dynamic tools", () => {
+    const tools = __testing.filterCodexDynamicTools(
+      [
+        createRuntimeDynamicTool("message"),
+        createRuntimeDynamicTool("tool_search_code"),
+        createRuntimeDynamicTool("tool_search"),
+        createRuntimeDynamicTool("tool_describe"),
+        createRuntimeDynamicTool("tool_call"),
+      ],
+      {},
+    );
+    const bridge = createCodexDynamicToolBridge({
+      tools,
+      signal: new AbortController().signal,
+      loading: "searchable",
+    });
+    const dynamicToolNames = bridge.specs.map((tool) => tool.name);
+
+    expect(dynamicToolNames).toContain("message");
+    for (const toolName of ["tool_search_code", "tool_search", "tool_describe", "tool_call"]) {
+      expect(dynamicToolNames).not.toContain(toolName);
+    }
+  });
+  it("passes auth profiles into Codex dynamic tool construction", () => {
     const sessionFile = path.join(tempDir, "session.jsonl");
     const workspaceDir = path.join(tempDir, "workspace");
     const params = createParams(sessionFile, workspaceDir);
@@ -842,13 +868,8 @@ describe("runCodexAppServerAttempt", () => {
     params.disableTools = false;
     params.authProfileStore = authProfileStore;
     params.runtimePlan = createCodexRuntimePlanFixture();
-    const factoryOptions: unknown[] = [];
-    __testing.setOpenClawCodingToolsFactoryForTests((options) => {
-      factoryOptions.push(options);
-      return [];
-    });
 
-    await __testing.buildDynamicTools({
+    const toolOptions = __testing.buildOpenClawCodingToolsOptions({
       params,
       resolvedWorkspace: workspaceDir,
       effectiveWorkspace: workspaceDir,
@@ -860,10 +881,7 @@ describe("runCodexAppServerAttempt", () => {
       onYieldDetected: () => undefined,
     });
 
-    expect(factoryOptions).toHaveLength(1);
-    expect((factoryOptions[0] as { authProfileStore?: unknown }).authProfileStore).toBe(
-      authProfileStore,
-    );
+    expect(toolOptions.authProfileStore).toBe(authProfileStore);
   });
 
   it("keeps canonical OpenAI Codex runs on OpenAI dynamic tool policy", async () => {

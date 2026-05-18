@@ -1151,8 +1151,13 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     });
 
     expect(mocks.installPluginFromNpmSpec).toHaveBeenCalledTimes(1);
+    expectRecordFields(mockCallArg(mocks.installPluginFromNpmSpec), {
+      mode: "update",
+      spec: expectedNpmInstallSpec("@openclaw/discord"),
+      expectedPluginId: "discord",
+    });
     expect(result.changes).toEqual([
-      'Installed missing configured plugin "discord" from @openclaw/discord.',
+      `Installed missing configured plugin "discord" from ${expectedNpmInstallSpec("@openclaw/discord")}.`,
     ]);
     expectRecordFields(result.records.discord, {
       source: "npm",
@@ -1202,11 +1207,12 @@ describe("repairMissingConfiguredPluginInstalls", () => {
 
     expect(mocks.installPluginFromClawHub).not.toHaveBeenCalled();
     expectRecordFields(mockCallArg(mocks.installPluginFromNpmSpec), {
-      spec: "@openclaw/whatsapp",
+      spec: expectedNpmInstallSpec("@openclaw/whatsapp"),
       expectedPluginId: "whatsapp",
+      mode: "update",
     });
     expect(result.changes).toEqual([
-      'Installed missing configured plugin "whatsapp" from @openclaw/whatsapp.',
+      `Installed missing configured plugin "whatsapp" from ${expectedNpmInstallSpec("@openclaw/whatsapp")}.`,
     ]);
     expectRecordFields(result.records.whatsapp, {
       source: "npm",

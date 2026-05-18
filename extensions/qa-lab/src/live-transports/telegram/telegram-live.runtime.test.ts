@@ -412,11 +412,11 @@ describe("telegram live qa runtime", () => {
       ":telegram:group:",
     ]);
     expect(statusToolStep?.replyToLatestSutMessage).toBe(true);
-    expect(
-      scenarios
-        .find((scenario) => scenario.id === "telegram-mentioned-message-reply")
-        ?.buildRun("sut_bot").steps[0].replyToLatestSutMessage,
-    ).toBe(true);
+    const mentionedStep = requireScenario(scenarios, "telegram-mentioned-message-reply").buildRun(
+      "sut_bot",
+    ).steps[0];
+    expect(mentionedStep?.replyToLatestSutMessage).toBe(true);
+    expect(mentionedStep?.settleMs).toBe(4_000);
     const replyChainStep = requireScenario(scenarios, "telegram-reply-chain-exact-marker").buildRun(
       "sut_bot",
     ).steps[0];
@@ -502,6 +502,9 @@ describe("telegram live qa runtime", () => {
     expect(streamSingle.regressionRefs).toEqual(["openclaw/openclaw#39905"]);
     expect(requireScenario(catalog, "telegram-reply-chain-exact-marker").defaultEnabled).toBe(
       false,
+    );
+    expect(requireScenario(catalog, "telegram-long-final-reuses-preview").defaultEnabled).toBe(
+      true,
     );
   });
 
