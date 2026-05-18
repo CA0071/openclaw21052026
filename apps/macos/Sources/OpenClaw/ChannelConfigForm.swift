@@ -236,7 +236,7 @@ struct ConfigSchemaForm: View {
         let placeholder = hint?.placeholder ?? ""
         let sensitive = hint?.sensitive ?? isSensitivePath(path)
         let defaultValue = schema.explicitDefault as? String
-        VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 6) {
             if let label { Text(label).font(.callout.weight(.semibold)) }
             if let help {
                 Text(help)
@@ -269,7 +269,7 @@ struct ConfigSchemaForm: View {
     {
         let defaultValue = (schema.explicitDefault as? Double)
             ?? (schema.explicitDefault as? Int).map(Double.init)
-        VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 6) {
             if let label { Text(label).font(.callout.weight(.semibold)) }
             if let help {
                 Text(help)
@@ -295,7 +295,7 @@ struct ConfigSchemaForm: View {
     {
         let items = value as? [Any] ?? []
         let itemSchema = schema.items
-        VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 10) {
             if let label { Text(label).font(.callout.weight(.semibold)) }
             if let help {
                 Text(help)
