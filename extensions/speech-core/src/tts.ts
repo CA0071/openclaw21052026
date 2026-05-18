@@ -1536,7 +1536,15 @@ export async function textToSpeechStream(params: {
   agentId?: string;
   accountId?: string;
 }): Promise<TtsStreamResult> {
-  const synthesis = await streamSpeech(params);
+  const effectiveTts = resolveEffectiveTtsConfig(params.cfg, {
+    agentId: params.agentId,
+    channelId: params.channel,
+    accountId: params.accountId,
+  });
+  const text = effectiveTts.skipEmojiSymbols
+    ? stripEmojiAndSymbols(params.text)
+    : params.text;
+  const synthesis = await streamSpeech({ ...params, text });
   if (!synthesis.success || !synthesis.audioStream || !synthesis.fileExtension) {
     return {
       success: false,
@@ -1555,8 +1563,12 @@ export async function textToSpeechTelephony(params: {
   prefsPath?: string;
   overrides?: TtsDirectiveOverrides;
 }): Promise<TtsTelephonyResult> {
+  const effectiveTts = resolveEffectiveTtsConfig(params.cfg);
+  const text = effectiveTts.skipEmojiSymbols
+    ? stripEmojiAndSymbols(params.text)
+    : params.text;
   const setup = resolveTtsRequestSetup({
-    text: params.text,
+    text,
     cfg: params.cfg,
     prefsPath: params.prefsPath,
     providerOverride: params.overrides?.provider,
