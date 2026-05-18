@@ -1124,6 +1124,7 @@ export async function textToSpeech(params: {
   // Apply skipEmojiSymbols filtering from effective TTS config before synthesis.
   const effectiveTts = resolveEffectiveTtsConfig(params.cfg, {
     agentId: params.agentId,
+    channelId: params.channel,
     accountId: params.accountId,
   });
   const textToSynthesize = effectiveTts.skipEmojiSymbols

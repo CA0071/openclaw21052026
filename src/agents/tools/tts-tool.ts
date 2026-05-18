@@ -91,16 +91,14 @@ export function createTtsTool(opts?: {
       const channel = readStringParam(params, "channel");
       const timeoutMs = readTtsTimeoutMs(params);
       const cfg = opts?.config ?? getRuntimeConfig();
-      const effectiveTts = resolveEffectiveTtsConfig(cfg, opts?.agentId);
-
-      // Strip emoji/symbols if configured via messages.tts.skipEmojiSymbols
-      let processedText = text;
-      if (effectiveTts.skipEmojiSymbols) {
-        processedText = stripEmojiAndSymbols(processedText);
-      }
+      const effectiveTts = resolveEffectiveTtsConfig(cfg, {
+        agentId: opts?.agentId,
+        channelId: channel ?? opts?.agentChannel,
+        accountId: opts?.agentAccountId,
+      });
 
       const result = await textToSpeech({
-        text: processedText,
+        text,
         cfg,
         channel: channel ?? opts?.agentChannel,
         timeoutMs,
@@ -114,7 +112,7 @@ export function createTtsTool(opts?: {
         // still delivered via details.media. Sanitize first so a crafted
         // utterance cannot inject reply directives when the tool output is
         // rendered in verbose mode.
-        const resultText = effectiveTts.skipEmojiSymbols ? processedText : text;
+        const resultText = text;
         return {
           content: [
             { type: "text", text: `(spoken) ${sanitizeTranscriptForToolContent(resultText)}` },

@@ -229,10 +229,11 @@ describe("createTtsTool", () => {
     });
     await tool.execute("call-1", { text: "Done ✓" });
 
-    // Filtering happens inside textToSpeech; spy sees the filtered text.
+    // The tool now passes the original text to textToSpeech; filtering is
+    // applied inside textToSpeech via resolveEffectiveTtsConfig with channelId.
     expect(textToSpeechSpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        text: "Done ",
+        text: "Done ✓",
       }),
     );
   });
