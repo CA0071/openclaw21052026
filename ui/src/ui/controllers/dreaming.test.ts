@@ -25,6 +25,7 @@ function createState(): { state: DreamingState; request: ReturnType<typeof vi.fn
     hello: null,
     configSnapshot: { hash: "hash-1" },
     applySessionKey: "main",
+    selectedAgentId: null,
     dreamingStatusLoading: false,
     dreamingStatusError: null,
     dreamingStatus: null,

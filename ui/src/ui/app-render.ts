@@ -2930,7 +2930,10 @@ export function renderApp(state: AppViewState) {
               wikiMemoryPalace: state.wikiMemoryPalace,
               onRefresh: refreshDreaming,
               onSelectAgent: (agentId: string) => {
+                state.selectedAgentId = agentId;
                 switchChatSession(state, resolvePreferredSessionForAgent(state, agentId));
+                void loadDreamingStatus(state);
+                void loadDreamDiary(state);
               },
               onRefreshDiary: () => loadDreamDiary(state),
               onRefreshImports: () => {
