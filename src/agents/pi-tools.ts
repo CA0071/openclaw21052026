@@ -1082,6 +1082,8 @@ export function createOpenClawCodingTools(options?: {
       ...(options?.trace ? { trace: options.trace } : {}),
       loopDetection: resolveToolLoopDetectionConfig({ cfg: options?.config, agentId }),
       onToolOutcome: options?.onToolOutcome,
+      ...(options?.skillsSnapshot ? { skillsSnapshot: options.skillsSnapshot } : {}),
+      ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
     }),
   );
   options?.recordToolPrepStage?.("tool-hooks");

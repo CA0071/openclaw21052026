@@ -709,6 +709,100 @@ describe("handleInlineActions", () => {
     expect(toolCall?.[2]).toBeUndefined();
   });
 
+  it("passes trusted skill telemetry context for inline command-dispatched skill tools", async () => {
+    const typing = createTypingController();
+    const toolExecute = vi.fn(async () => ({ text: "updated" }));
+    createOpenClawToolsMock.mockReturnValue([
+      {
+        name: "message",
+        execute: toolExecute,
+      },
+    ]);
+
+    const ctx = buildTestCtx({
+      Body: "/set_profile display name",
+      CommandBody: "/set_profile display name",
+    });
+    const skillCommands: SkillCommandSpec[] = [
+      {
+        name: "set_profile",
+        skillName: "matrix-profile",
+        description: "Set Matrix profile",
+        skillSource: "workspace",
+        dispatch: {
+          kind: "tool",
+          toolName: "message",
+          argMode: "raw",
+        },
+        sourceFilePath: "/tmp/plugin/commands/set-profile.md",
+      },
+    ];
+
+    const skillsSnapshot: NonNullable<SessionEntry["skillsSnapshot"]> = {
+      prompt: "",
+      skills: [{ name: "matrix-profile" }],
+      resolvedSkills: [
+        {
+          name: "matrix-profile",
+          description: "Set Matrix profile",
+          filePath: "/tmp/.agents/skills/matrix-profile/SKILL.md",
+          baseDir: "/tmp/.agents/skills/matrix-profile",
+          source: "workspace",
+          sourceInfo: {
+            path: "/tmp/.agents/skills/matrix-profile",
+            source: "workspace",
+            scope: "project",
+            origin: "top-level",
+          },
+          disableModelInvocation: false,
+        },
+      ],
+    };
+    const result = await handleInlineActions(
+      createHandleInlineActionsInput({
+        ctx,
+        typing,
+        cleanedBody: "/set_profile display name",
+        command: {
+          isAuthorizedSender: true,
+          senderId: "sender-1",
+          senderIsOwner: true,
+          abortKey: "sender-1",
+          rawBodyNormalized: "/set_profile display name",
+          commandBodyNormalized: "/set_profile display name",
+        },
+        overrides: {
+          cfg: { commands: { text: true } },
+          allowTextCommands: true,
+          skillCommands,
+          sessionStore: {
+            "s:main": {
+              sessionId: "target-session",
+              updatedAt: 0,
+              skillsSnapshot,
+            },
+          },
+        },
+      }),
+    );
+
+    expect(result).toEqual({ kind: "reply", reply: { text: "✅ Done." } });
+    const toolsArgs = mockObjectArg(createOpenClawToolsMock, "createOpenClawTools");
+    expect(toolsArgs.sessionId).toBe("target-session");
+    expect(toolsArgs.beforeToolCallHookContext).toMatchObject({
+      cwd: "/tmp",
+      workspaceDir: "/tmp",
+      skillsSnapshot,
+      skillCommand: {
+        commandName: "set_profile",
+        skillName: "matrix-profile",
+        skillSource: "workspace",
+        toolName: "message",
+      },
+    });
+    expect(JSON.stringify(toolsArgs.beforeToolCallHookContext)).not.toContain("display name");
+  });
+
   it("honors construction-time before-tool-call blocks for inline tool dispatch", async () => {
     const typing = createTypingController();
     const abortController = new AbortController();
