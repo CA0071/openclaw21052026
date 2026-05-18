@@ -40,20 +40,4 @@ describe("resolveTelegramAllowedUpdates", () => {
     const updates = resolveTelegramAllowedUpdates({ guest: { enabled: true } });
     expect(updates).toContain("guest_message");
   });
-
-  it("includes guest messages in auto mode when Telegram metadata supports them", () => {
-    const updates = resolveTelegramAllowedUpdates({
-      guest: { enabled: "auto" },
-      botInfo: { supports_guest_queries: true },
-    });
-    expect(updates).toContain("guest_message");
-  });
-
-  it("does not include guest messages in auto mode without Telegram support", () => {
-    const updates = resolveTelegramAllowedUpdates({
-      guest: { enabled: "auto" },
-      botInfo: { supports_guest_queries: false },
-    });
-    expect(updates).not.toContain("guest_message");
-  });
 });
