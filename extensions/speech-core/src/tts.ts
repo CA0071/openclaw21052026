@@ -413,6 +413,7 @@ function collectDirectProviderConfigEntries(raw: TtsConfig): Record<string, Spee
     "provider",
     "providers",
     "summaryModel",
+    "skipEmojiSymbols",
     "timeoutMs",
   ]);
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
@@ -464,6 +465,7 @@ export function resolveTtsConfig(
     modelOverrides: resolveModelOverridePolicy(raw.modelOverrides),
     providerConfigs: collectDirectProviderConfigEntries(raw),
     prefsPath: raw.prefsPath,
+    skipEmojiSymbols: raw.skipEmojiSymbols,
     maxTextLength: raw.maxTextLength ?? DEFAULT_MAX_TEXT_LENGTH,
     timeoutMs,
     rawConfig: raw,
@@ -1040,6 +1042,7 @@ function resolveTtsRequestSetup(params: {
       config: ResolvedTtsConfig;
       persona?: ResolvedTtsPersona;
       providers: TtsProvider[];
+      text: string;
     }
   | {
       error: string;
@@ -1050,10 +1053,18 @@ function resolveTtsRequestSetup(params: {
     channelId: params.channelId,
     accountId: params.accountId,
   });
+  const preparedText = prepareTextForTtsSynthesis({
+    text: params.text,
+    skipEmojiSymbols: config.skipEmojiSymbols,
+  });
+  if ("error" in preparedText) {
+    return { error: preparedText.error };
+  }
+
   const prefsPath = params.prefsPath ?? resolveTtsPrefsPath(config);
-  if (params.text.length > config.maxTextLength) {
+  if (preparedText.text.length > config.maxTextLength) {
     return {
-      error: `Text too long (${params.text.length} chars, max ${config.maxTextLength})`,
+      error: `Text too long (${preparedText.text.length} chars, max ${config.maxTextLength})`,
     };
   }
 
@@ -1064,6 +1075,7 @@ function resolveTtsRequestSetup(params: {
     config,
     persona: getTtsPersona(config, prefsPath),
     providers: params.disableFallback ? [provider] : resolveTtsProviderOrder(provider, cfg),
+    text: preparedText.text,
   };
 }
 
@@ -1145,20 +1157,7 @@ export async function textToSpeech(params: {
   agentId?: string;
   accountId?: string;
 }): Promise<TtsResult> {
-  // Apply skipEmojiSymbols filtering from effective TTS config before synthesis.
-  const effectiveTts = resolveEffectiveTtsConfig(params.cfg, {
-    agentId: params.agentId,
-    channelId: params.channel,
-    accountId: params.accountId,
-  });
-  const preparedText = prepareTextForTtsSynthesis({
-    text: params.text,
-    skipEmojiSymbols: effectiveTts.skipEmojiSymbols,
-  });
-  if ("error" in preparedText) {
-    return { success: false, error: preparedText.error };
-  }
-  const synthesis = await synthesizeSpeech({ ...params, text: preparedText.text });
+  const synthesis = await synthesizeSpeech(params);
   if (!synthesis.success || !synthesis.audioBuffer || !synthesis.fileExtension) {
     return {
       success: false,
@@ -1284,7 +1283,7 @@ export async function synthesizeSpeech(params: {
     return { success: false, error: setup.error };
   }
 
-  const { cfg, config, persona, providers } = setup;
+  const { cfg, config, persona, providers, text } = setup;
   const timeoutMs = params.timeoutMs ?? config.timeoutMs;
   const target = resolveTtsSynthesisTarget(params.channel);
 
@@ -1323,7 +1322,7 @@ export async function synthesizeSpeech(params: {
       }
       const prepared = await prepareSpeechSynthesis({
         provider: resolvedProvider.provider,
-        text: params.text,
+        text,
         cfg,
         providerConfig: resolvedProvider.providerConfig,
         providerOverrides: params.overrides?.providerOverrides?.[resolvedProvider.provider.id],
@@ -1424,7 +1423,7 @@ export async function streamSpeech(params: {
     return { success: false, error: setup.error };
   }
 
-  const { cfg, config, persona, providers } = setup;
+  const { cfg, config, persona, providers, text } = setup;
   const timeoutMs = params.timeoutMs ?? config.timeoutMs;
   const target = resolveTtsSynthesisTarget(params.channel);
   const errors: string[] = [];
@@ -1476,7 +1475,7 @@ export async function streamSpeech(params: {
       }
       const prepared = await prepareSpeechSynthesis({
         provider: resolvedProvider.provider,
-        text: params.text,
+        text,
         cfg,
         providerConfig: resolvedProvider.providerConfig,
         providerOverrides: params.overrides?.providerOverrides?.[resolvedProvider.provider.id],
@@ -1564,19 +1563,7 @@ export async function textToSpeechStream(params: {
   agentId?: string;
   accountId?: string;
 }): Promise<TtsStreamResult> {
-  const effectiveTts = resolveEffectiveTtsConfig(params.cfg, {
-    agentId: params.agentId,
-    channelId: params.channel,
-    accountId: params.accountId,
-  });
-  const preparedText = prepareTextForTtsSynthesis({
-    text: params.text,
-    skipEmojiSymbols: effectiveTts.skipEmojiSymbols,
-  });
-  if ("error" in preparedText) {
-    return { success: false, error: preparedText.error };
-  }
-  const synthesis = await streamSpeech({ ...params, text: preparedText.text });
+  const synthesis = await streamSpeech(params);
   if (!synthesis.success || !synthesis.audioStream || !synthesis.fileExtension) {
     return {
       success: false,
@@ -1595,17 +1582,8 @@ export async function textToSpeechTelephony(params: {
   prefsPath?: string;
   overrides?: TtsDirectiveOverrides;
 }): Promise<TtsTelephonyResult> {
-  const effectiveTts = resolveEffectiveTtsConfig(params.cfg);
-  const preparedText = prepareTextForTtsSynthesis({
-    text: params.text,
-    skipEmojiSymbols: effectiveTts.skipEmojiSymbols,
-  });
-  if ("error" in preparedText) {
-    return { success: false, error: preparedText.error };
-  }
-  const text = preparedText.text;
   const setup = resolveTtsRequestSetup({
-    text,
+    text: params.text,
     cfg: params.cfg,
     prefsPath: params.prefsPath,
     providerOverride: params.overrides?.provider,
@@ -1614,7 +1592,7 @@ export async function textToSpeechTelephony(params: {
     return { success: false, error: setup.error };
   }
 
-  const { cfg, config, persona, providers } = setup;
+  const { cfg, config, persona, providers, text } = setup;
   const errors: string[] = [];
   const attemptedProviders: string[] = [];
   const attempts: TtsProviderAttempt[] = [];
