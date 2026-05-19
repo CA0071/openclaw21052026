@@ -1,4 +1,5 @@
 import { html, nothing } from "lit";
+import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { t } from "../../i18n/index.ts";
 import type {
@@ -344,7 +345,9 @@ export function renderDreaming(props: DreamingProps) {
                   props.onSelectAgent(nextAgentId);
                 }}
               >
-                ${props.agentOptions.map(
+                ${repeat(
+                  props.agentOptions,
+                  (entry) => entry.id,
                   (entry) =>
                     html`<option value=${entry.id} ?selected=${entry.id === props.selectedAgentId}>
                       ${entry.label}

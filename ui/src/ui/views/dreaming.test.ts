@@ -786,5 +786,42 @@ describe("dreaming view", () => {
     expect(onSelectAgent).toHaveBeenCalledWith("main");
   });
 
+  it("keeps the selected agent when options reorder after switching contexts", () => {
+    const container = document.createElement("div");
+    render(
+      renderDreaming(
+        buildProps({
+          selectedAgentId: "research",
+          agentOptions: [
+            { id: "research", label: "Research Agent" },
+            { id: "ops", label: "Ops Agent" },
+          ],
+        }),
+      ),
+      container,
+    );
+
+    const select = container.querySelector(
+      'select[data-dreaming-agent-select="true"]',
+    ) as HTMLSelectElement | null;
+    expect(select?.value).toBe("research");
+
+    select!.value = "ops";
+    render(
+      renderDreaming(
+        buildProps({
+          selectedAgentId: "ops",
+          agentOptions: [
+            { id: "ops", label: "Ops Agent" },
+            { id: "research", label: "Research Agent" },
+          ],
+        }),
+      ),
+      container,
+    );
+
+    expect(select?.value).toBe("ops");
+  });
+
   // Toggle lives in the page header (app-render.ts), not inside the dreaming view.
 });
