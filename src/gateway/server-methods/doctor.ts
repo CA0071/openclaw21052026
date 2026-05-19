@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveAgentWorkspaceDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   isSameMemoryDreamingDay,
@@ -13,6 +12,7 @@ import {
   resolveMemoryRemDreamingConfig,
 } from "../../memory-host-sdk/dreaming.js";
 import { getActiveMemorySearchManager } from "../../plugins/memory-runtime.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
 import { formatError } from "../server-utils.js";
 import {
   dedupeDreamDiaryEntries,
@@ -894,7 +894,9 @@ const SKIPPED_MEMORY_EMBEDDING_PROBE = {
 export const doctorHandlers: GatewayRequestHandlers = {
   "doctor.memory.status": async ({ respond, context, params }) => {
     const cfg = context.getRuntimeConfig();
-    const agentId = resolveDefaultAgentId(cfg);
+    const requestedAgentId =
+      typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
+    const agentId = requestedAgentId || resolveDefaultAgentId(cfg);
     const { manager, error } = await getActiveMemorySearchManager({
       cfg,
       agentId,
@@ -926,7 +928,7 @@ export const doctorHandlers: GatewayRequestHandlers = {
       const workspaceDir = normalizeTrimmedString((status as Record<string, unknown>).workspaceDir);
       const configuredWorkspaces = resolveMemoryDreamingWorkspaces(cfg, {
         primaryWorkspaceDir: workspaceDir,
-        primaryAgentId: resolveDefaultAgentId(cfg),
+        primaryAgentId: agentId,
       }).map((entry) => entry.workspaceDir);
       const allWorkspaces =
         configuredWorkspaces.length > 0 ? configuredWorkspaces : workspaceDir ? [workspaceDir] : [];
@@ -989,9 +991,11 @@ export const doctorHandlers: GatewayRequestHandlers = {
       await manager.close?.().catch(() => {});
     }
   },
-  "doctor.memory.dreamDiary": async ({ respond, context }) => {
+  "doctor.memory.dreamDiary": async ({ respond, context, params }) => {
     const cfg = context.getRuntimeConfig();
-    const agentId = resolveDefaultAgentId(cfg);
+    const requestedAgentId =
+      typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
+    const agentId = requestedAgentId || resolveDefaultAgentId(cfg);
     const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
     const dreamDiary = await readDreamDiary(workspaceDir);
     const payload: DoctorMemoryDreamDiaryPayload = {
@@ -1002,7 +1006,8 @@ export const doctorHandlers: GatewayRequestHandlers = {
   },
   "doctor.memory.backfillDreamDiary": async ({ respond, context, params }) => {
     const cfg = context.getRuntimeConfig();
-    const requestedAgentId = typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
+    const requestedAgentId =
+      typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
     const agentId = requestedAgentId || resolveDefaultAgentId(cfg);
     const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
     const memoryDir = path.join(workspaceDir, "memory");
@@ -1061,7 +1066,8 @@ export const doctorHandlers: GatewayRequestHandlers = {
   },
   "doctor.memory.resetDreamDiary": async ({ respond, context, params }) => {
     const cfg = context.getRuntimeConfig();
-    const requestedAgentId = typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
+    const requestedAgentId =
+      typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
     const agentId = requestedAgentId || resolveDefaultAgentId(cfg);
     const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
     const removed = await removeBackfillDiaryEntries({ workspaceDir });
@@ -1077,7 +1083,8 @@ export const doctorHandlers: GatewayRequestHandlers = {
   },
   "doctor.memory.resetGroundedShortTerm": async ({ respond, context, params }) => {
     const cfg = context.getRuntimeConfig();
-    const requestedAgentId = typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
+    const requestedAgentId =
+      typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
     const agentId = requestedAgentId || resolveDefaultAgentId(cfg);
     const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
     const removed = await removeGroundedShortTermCandidates({ workspaceDir });
@@ -1090,7 +1097,8 @@ export const doctorHandlers: GatewayRequestHandlers = {
   },
   "doctor.memory.repairDreamingArtifacts": async ({ respond, context, params }) => {
     const cfg = context.getRuntimeConfig();
-    const requestedAgentId = typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
+    const requestedAgentId =
+      typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
     const agentId = requestedAgentId || resolveDefaultAgentId(cfg);
     const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
     const repair = await repairDreamingArtifacts({ workspaceDir });
@@ -1108,7 +1116,8 @@ export const doctorHandlers: GatewayRequestHandlers = {
   },
   "doctor.memory.dedupeDreamDiary": async ({ respond, context, params }) => {
     const cfg = context.getRuntimeConfig();
-    const requestedAgentId = typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
+    const requestedAgentId =
+      typeof params?.agentId === "string" ? normalizeAgentId(params.agentId) : null;
     const agentId = requestedAgentId || resolveDefaultAgentId(cfg);
     const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
     const dedupe = await dedupeDreamDiaryEntries({ workspaceDir });
