@@ -10,7 +10,6 @@ import {
   resolveRealtimeVoiceAgentConsultTools,
   resolveRealtimeVoiceAgentConsultToolsAllow,
 } from "./agent-consult-tool.js";
-import { REALTIME_VOICE_AGENT_CONTROL_TOOL } from "./agent-run-control-shared.js";
 
 describe("realtime voice agent consult tool", () => {
   it("normalizes shared tool arguments for browser chat forwarding", () => {
@@ -87,7 +86,6 @@ describe("realtime voice agent consult tool", () => {
     );
     expect(resolveRealtimeVoiceAgentConsultTools("safe-read-only")).toStrictEqual([
       REALTIME_VOICE_AGENT_CONSULT_TOOL,
-      REALTIME_VOICE_AGENT_CONTROL_TOOL,
     ]);
     expect(resolveRealtimeVoiceAgentConsultTools("none")).toStrictEqual([]);
     expect(resolveRealtimeVoiceAgentConsultToolsAllow("safe-read-only")).toEqual([
@@ -113,11 +111,7 @@ describe("realtime voice agent consult tool", () => {
 
     expect(
       resolveRealtimeVoiceAgentConsultTools("safe-read-only", [duplicateConsultTool, customTool]),
-    ).toStrictEqual([
-      REALTIME_VOICE_AGENT_CONSULT_TOOL,
-      REALTIME_VOICE_AGENT_CONTROL_TOOL,
-      customTool,
-    ]);
+    ).toStrictEqual([REALTIME_VOICE_AGENT_CONSULT_TOOL, customTool]);
     expect(resolveRealtimeVoiceAgentConsultTools("none", [customTool])).toEqual([customTool]);
   });
 });
