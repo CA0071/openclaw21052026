@@ -173,6 +173,10 @@ function requireFirstSynthesisRequest(label: string): Record<string, unknown> {
   return requireRecord(requireFirstCallParam(synthesizeMock.mock.calls, label), label);
 }
 
+function requireLatestSynthesisRequest(label: string): Record<string, unknown> {
+  return requireRecord(synthesizeMock.mock.calls.at(-1)?.[0], label);
+}
+
 function requireAttempt(attempts: unknown[] | undefined, index: number) {
   if (!attempts) {
     throw new Error("expected synthesis attempts");
@@ -450,7 +454,7 @@ describe("speech-core native voice-note routing", () => {
       expect(result.audioAsVoice).toBe(true);
       expect(result.text).toBeUndefined();
       expect(result.ttsSupplement).toBeUndefined();
-      mediaDir = result.mediaUrl ? path.dirname(result.mediaUrl) : undefined;
+      mediaDir = result.audioPath ? path.dirname(result.audioPath) : undefined;
     } finally {
       if (mediaDir) {
         rmSync(mediaDir, { recursive: true, force: true });
