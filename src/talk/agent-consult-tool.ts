@@ -2,6 +2,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "../shared/string-coerce.js";
+import { REALTIME_VOICE_AGENT_CONTROL_TOOL } from "./agent-run-control-shared.js";
 import type { RealtimeVoiceTool } from "./provider-types.js";
 
 export const REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME = "openclaw_agent_consult";
@@ -92,6 +93,7 @@ export function resolveRealtimeVoiceAgentConsultTools(
   const tools = new Map<string, RealtimeVoiceTool>();
   if (policy !== "none") {
     tools.set(REALTIME_VOICE_AGENT_CONSULT_TOOL.name, REALTIME_VOICE_AGENT_CONSULT_TOOL);
+    tools.set(REALTIME_VOICE_AGENT_CONTROL_TOOL.name, REALTIME_VOICE_AGENT_CONTROL_TOOL);
   }
   for (const tool of customTools) {
     if (!tools.has(tool.name)) {

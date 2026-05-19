@@ -1,6 +1,8 @@
 import { base64ToBytes, bytesToBase64, floatToPcm16, pcm16ToFloat } from "./realtime-talk-audio.ts";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+  REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,
+  submitRealtimeTalkAgentControl,
   submitRealtimeTalkConsult,
   type RealtimeTalkGatewayRelaySessionResult,
   type RealtimeTalkEvent,
@@ -28,6 +30,7 @@ type GatewayRelayEvent = {
       name?: string;
       args?: unknown;
     }
+  | { type?: "toolResult"; callId?: string }
   | { type?: "error"; message?: string }
   | { type?: "close"; reason?: string }
 );
@@ -46,7 +49,8 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
   private playhead = 0;
   private closed = false;
   private readonly sources = new Set<AudioBufferSourceNode>();
-  private readonly consultAbortControllers = new Set<AbortController>();
+  private readonly consultAbortControllers = new Map<string, AbortController>();
+  private readonly completedToolCalls = new Set<string>();
   private cancelRequestedForPlayback = false;
   private speechFramesDuringPlayback = 0;
   private lastRelayError: string | undefined;
@@ -186,6 +190,9 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       case "toolCall":
         void this.handleToolCall(event);
         return;
+      case "toolResult":
+        this.completeToolCall(event.callId);
+        return;
       case "error":
         this.lastRelayError = event.message ?? "Realtime relay failed";
         this.ctx.callbacks.onStatus?.("error", this.lastRelayError);
@@ -262,12 +269,22 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
     if (!callId || !name) {
       return;
     }
+    if (name === REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME) {
+      await submitRealtimeTalkAgentControl({
+        ctx: this.ctx,
+        callId,
+        args: event.args ?? {},
+        sessionId: this.session.relaySessionId,
+        submit: (toolCallId, result) => this.submitToolResult(toolCallId, result),
+      });
+      return;
+    }
     if (name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
       this.submitToolResult(callId, { error: `Tool "${name}" not available in browser Talk` });
       return;
     }
     const abortController = new AbortController();
-    this.consultAbortControllers.add(abortController);
+    this.consultAbortControllers.set(callId, abortController);
     try {
       await submitRealtimeTalkConsult({
         ctx: this.ctx,
@@ -275,19 +292,33 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
         args: event.args ?? {},
         relaySessionId: this.session.relaySessionId,
         signal: abortController.signal,
+        submitAbortResult: false,
         submit: (toolCallId, result) => this.submitToolResult(toolCallId, result),
       });
     } finally {
-      this.consultAbortControllers.delete(abortController);
+      this.consultAbortControllers.delete(callId);
     }
   }
 
   private submitToolResult(callId: string, result: unknown): void {
+    if (this.completedToolCalls.has(callId)) {
+      return;
+    }
     void this.ctx.client.request("talk.session.submitToolResult", {
       sessionId: this.session.relaySessionId,
       callId,
       result,
     });
+  }
+
+  private completeToolCall(callIdRaw: string | undefined): void {
+    const callId = callIdRaw?.trim();
+    if (!callId) {
+      return;
+    }
+    this.completedToolCalls.add(callId);
+    this.consultAbortControllers.get(callId)?.abort();
+    this.consultAbortControllers.delete(callId);
   }
 
   private cancelOutputForBargeIn(): void {
@@ -303,7 +334,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
   }
 
   private abortConsults(): void {
-    for (const controller of this.consultAbortControllers) {
+    for (const controller of this.consultAbortControllers.values()) {
       controller.abort();
     }
     this.consultAbortControllers.clear();

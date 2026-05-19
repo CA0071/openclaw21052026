@@ -9,6 +9,8 @@ import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   buildRealtimeVoiceAgentConsultChatMessage,
 } from "../../talk/agent-consult-tool.js";
+import { REALTIME_VOICE_AGENT_CONTROL_TOOL } from "../../talk/agent-run-control-shared.js";
+import { controlRealtimeVoiceAgentRun } from "../../talk/agent-run-control.js";
 import { resolveConfiguredRealtimeVoiceProvider } from "../../talk/provider-resolver.js";
 import {
   ErrorCodes,
@@ -16,6 +18,7 @@ import {
   formatValidationErrors,
   type ErrorShape,
   validateTalkClientCreateParams,
+  validateTalkClientSteerParams,
   validateTalkClientToolCallParams,
 } from "../protocol/index.js";
 import { registerTalkRealtimeRelayAgentRun } from "../talk-realtime-relay.js";
@@ -93,6 +96,7 @@ async function startRealtimeToolCallAgentConsult(params: {
       connId: params.connId,
       sessionKey: params.sessionKey,
       runId,
+      callId: params.callId,
     });
   }
   return { ok: true, runId, idempotencyKey };
@@ -194,7 +198,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           cfg: runtimeConfig,
           providerConfig: resolution.providerConfig,
           instructions: buildRealtimeInstructions(realtimeConfig.instructions),
-          tools: [REALTIME_VOICE_AGENT_CONSULT_TOOL],
+          tools: [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL],
           ...launchOptions,
         });
         if (
@@ -270,5 +274,28 @@ export const talkClientHandlers: GatewayRequestHandlers = {
       },
       undefined,
     );
+  },
+  "talk.client.steer": async ({ params, respond }) => {
+    if (!validateTalkClientSteerParams(params)) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          `invalid talk.client.steer params: ${formatValidationErrors(validateTalkClientSteerParams.errors)}`,
+        ),
+      );
+      return;
+    }
+    try {
+      const result = await controlRealtimeVoiceAgentRun({
+        sessionKey: params.sessionKey,
+        text: params.text,
+        mode: params.mode,
+      });
+      respond(true, result, undefined);
+    } catch (err) {
+      respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatForLog(err)));
+    }
   },
 };
