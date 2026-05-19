@@ -1119,6 +1119,21 @@ function stripEmojiAndSymbols(text: string): string {
   return text.replace(EMOJI_SEQUENCE_RE, "").replace(/(?:\u200D|\uFE0E|\uFE0F)/gu, "");
 }
 
+function prepareTextForTtsSynthesis(params: {
+  text: string;
+  skipEmojiSymbols?: boolean;
+}): { text: string } | { error: string } {
+  const text = params.skipEmojiSymbols ? stripEmojiAndSymbols(params.text) : params.text;
+  if (!text.trim()) {
+    return {
+      error: params.skipEmojiSymbols
+        ? "TTS text is empty after removing emoji and symbol characters"
+        : "TTS text is empty",
+    };
+  }
+  return { text };
+}
+
 export async function textToSpeech(params: {
   text: string;
   cfg: OpenClawConfig;
@@ -1136,10 +1151,14 @@ export async function textToSpeech(params: {
     channelId: params.channel,
     accountId: params.accountId,
   });
-  const textToSynthesize = effectiveTts.skipEmojiSymbols
-    ? stripEmojiAndSymbols(params.text)
-    : params.text;
-  const synthesis = await synthesizeSpeech({ ...params, text: textToSynthesize });
+  const preparedText = prepareTextForTtsSynthesis({
+    text: params.text,
+    skipEmojiSymbols: effectiveTts.skipEmojiSymbols,
+  });
+  if ("error" in preparedText) {
+    return { success: false, error: preparedText.error };
+  }
+  const synthesis = await synthesizeSpeech({ ...params, text: preparedText.text });
   if (!synthesis.success || !synthesis.audioBuffer || !synthesis.fileExtension) {
     return {
       success: false,
@@ -1550,10 +1569,14 @@ export async function textToSpeechStream(params: {
     channelId: params.channel,
     accountId: params.accountId,
   });
-  const text = effectiveTts.skipEmojiSymbols
-    ? stripEmojiAndSymbols(params.text)
-    : params.text;
-  const synthesis = await streamSpeech({ ...params, text });
+  const preparedText = prepareTextForTtsSynthesis({
+    text: params.text,
+    skipEmojiSymbols: effectiveTts.skipEmojiSymbols,
+  });
+  if ("error" in preparedText) {
+    return { success: false, error: preparedText.error };
+  }
+  const synthesis = await streamSpeech({ ...params, text: preparedText.text });
   if (!synthesis.success || !synthesis.audioStream || !synthesis.fileExtension) {
     return {
       success: false,
@@ -1573,9 +1596,14 @@ export async function textToSpeechTelephony(params: {
   overrides?: TtsDirectiveOverrides;
 }): Promise<TtsTelephonyResult> {
   const effectiveTts = resolveEffectiveTtsConfig(params.cfg);
-  const text = effectiveTts.skipEmojiSymbols
-    ? stripEmojiAndSymbols(params.text)
-    : params.text;
+  const preparedText = prepareTextForTtsSynthesis({
+    text: params.text,
+    skipEmojiSymbols: effectiveTts.skipEmojiSymbols,
+  });
+  if ("error" in preparedText) {
+    return { success: false, error: preparedText.error };
+  }
+  const text = preparedText.text;
   const setup = resolveTtsRequestSetup({
     text,
     cfg: params.cfg,
@@ -1626,7 +1654,7 @@ export async function textToSpeechTelephony(params: {
       >;
       const prepared = await prepareSpeechSynthesis({
         provider: resolvedProvider.provider,
-        text: params.text,
+        text,
         cfg,
         providerConfig: resolvedProvider.providerConfig,
         providerOverrides: params.overrides?.providerOverrides?.[resolvedProvider.provider.id],

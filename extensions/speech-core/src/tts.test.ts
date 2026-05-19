@@ -10,6 +10,7 @@ import type {
   SpeechProviderPlugin,
   SpeechProviderPrepareSynthesisContext,
   SpeechSynthesisRequest,
+  SpeechSynthesisStreamRequest,
   SpeechTelephonySynthesisRequest,
 } from "openclaw/plugin-sdk/speech-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -115,6 +116,7 @@ const {
   resolveTtsConfig,
   synthesizeSpeech,
   textToSpeech,
+  textToSpeechStream,
   textToSpeechTelephony,
 } = await import("./tts.js");
 
@@ -706,6 +708,121 @@ describe("speech-core native voice-note routing", () => {
         rmSync(mediaDir, { recursive: true, force: true });
       }
     }
+  });
+
+  it("does not synthesize file output when emoji stripping leaves empty text", async () => {
+    const result = await textToSpeech({
+      text: "✓ © 🫠",
+      cfg: {
+        messages: {
+          tts: {
+            enabled: true,
+            provider: "mock",
+            skipEmojiSymbols: true,
+          },
+        },
+      },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("empty after removing emoji");
+    expect(synthesizeMock).not.toHaveBeenCalled();
+  });
+
+  it("does not synthesize stream output when emoji stripping leaves empty text", async () => {
+    const streamSynthesize = vi.fn(async (_request: SpeechSynthesisStreamRequest) => ({
+      audioStream: new ReadableStream<Uint8Array>(),
+      fileExtension: ".ogg",
+      outputFormat: "ogg",
+      voiceCompatible: true,
+    }));
+    installSpeechProviders([
+      createMockSpeechProvider("mock", {
+        streamSynthesize,
+      }),
+    ]);
+
+    const result = await textToSpeechStream({
+      text: "✓ © 🫠",
+      cfg: {
+        messages: {
+          tts: {
+            enabled: true,
+            provider: "mock",
+            skipEmojiSymbols: true,
+          },
+        },
+      },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("empty after removing emoji");
+    expect(streamSynthesize).not.toHaveBeenCalled();
+  });
+
+  it("passes stripped text to telephony synthesis providers", async () => {
+    const synthesizeTelephony = vi.fn(async (_request: SpeechTelephonySynthesisRequest) => ({
+      audioBuffer: Buffer.from("voice"),
+      outputFormat: "pcm",
+      sampleRate: 24000,
+    }));
+    installSpeechProviders([
+      createMockSpeechProvider("mock", {
+        synthesizeTelephony,
+      }),
+    ]);
+
+    const result = await textToSpeechTelephony({
+      text: "Read this ✓ © 🫠 aloud.",
+      cfg: {
+        messages: {
+          tts: {
+            enabled: true,
+            provider: "mock",
+            skipEmojiSymbols: true,
+          },
+        },
+      },
+    });
+
+    expect(result.success).toBe(true);
+    expect(synthesizeTelephony).toHaveBeenCalledOnce();
+    const request = requireRecord(
+      requireFirstCallParam(synthesizeTelephony.mock.calls, "telephony synthesis"),
+      "telephony synthesis request",
+    );
+    expect(request.text).toMatch(/^Read this +aloud\.$/);
+    expect(String(request.text)).not.toMatch(/[\u{1F000}-\u{1FAFF}\u00A9]/u);
+  });
+
+  it("does not synthesize telephony output when emoji stripping leaves empty text", async () => {
+    const synthesizeTelephony = vi.fn(async (_request: SpeechTelephonySynthesisRequest) => ({
+      audioBuffer: Buffer.from("voice"),
+      outputFormat: "pcm",
+      sampleRate: 24000,
+    }));
+    installSpeechProviders([
+      createMockSpeechProvider("mock", {
+        synthesizeTelephony,
+      }),
+    ]);
+
+    const result = await textToSpeechTelephony({
+      text: "✓ © 🫠",
+      cfg: {
+        messages: {
+          tts: {
+            enabled: true,
+            provider: "mock",
+            skipEmojiSymbols: true,
+          },
+        },
+      },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("empty after removing emoji");
+    expect(synthesizeTelephony).not.toHaveBeenCalled();
   });
 
   it("passes directive overrides to telephony synthesis providers", async () => {
