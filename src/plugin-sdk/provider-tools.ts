@@ -515,6 +515,8 @@ export function resolveProviderToolCompatFamilyCacheKey(
   ctx: ProviderNormalizeToolSchemasContext,
 ): ProviderToolSchemaCacheKey {
   switch (family) {
+    case "deepseek":
+      return { family: "deepseek" };
     case "gemini":
       return { family: "gemini" };
     case "openai":
@@ -541,6 +543,7 @@ export function buildProviderToolCompatFamilyHooks(family: ProviderToolCompatFam
       return {
         normalizeToolSchemas: normalizeDeepSeekToolSchemas,
         inspectToolSchemas: inspectDeepSeekToolSchemas,
+        resolveToolSchemaCacheKey: (ctx) => resolveProviderToolCompatFamilyCacheKey(family, ctx),
       };
     case "gemini":
       return {

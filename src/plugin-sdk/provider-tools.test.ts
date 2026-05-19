@@ -121,6 +121,14 @@ describe("buildProviderToolCompatFamilyHooks", () => {
   });
 
   it("returns stable hook-owned cache keys for bundled tool compat families", () => {
+    const deepSeekHooks = buildProviderToolCompatFamilyHooks("deepseek");
+    expect(
+      deepSeekHooks.resolveToolSchemaCacheKey({
+        provider: "deepseek",
+        tools: [],
+      }),
+    ).toEqual({ family: "deepseek" });
+
     const geminiHooks = buildProviderToolCompatFamilyHooks("gemini");
     expect(
       geminiHooks.resolveToolSchemaCacheKey({
