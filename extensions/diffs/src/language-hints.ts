@@ -4,7 +4,8 @@ function normalizeOptionalString(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
   }
-  return value || undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
 }
 import type { DiffViewerPayload } from "./types.js";
 
