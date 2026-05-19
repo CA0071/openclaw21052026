@@ -152,6 +152,7 @@ type TelegramPollingSessionOpts = {
     proxy?: string;
     network?: TelegramNetworkConfig;
     spoolDir?: string;
+    includeGuestUpdates?: boolean;
     createWorker?: TelegramIngressWorkerFactory;
     drainIntervalMs?: number;
     spooledUpdateHandlerTimeoutMs?: number;
@@ -684,6 +685,7 @@ export class TelegramPollingSession {
       timeoutSeconds: ingress.timeoutSeconds,
       network: ingress.network,
       proxy: ingress.proxy,
+      includeGuestUpdates: ingress.includeGuestUpdates,
     });
     this.opts.log(`[telegram][diag] isolated polling ingress started spool=${spoolDir}`);
     const pollState: {

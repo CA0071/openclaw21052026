@@ -35,4 +35,9 @@ describe("resolveTelegramAllowedUpdates", () => {
     ]);
     expect(updates).toEqual([...DEFAULT_TELEGRAM_UPDATE_TYPES, "message_reaction"]);
   });
+
+  it("includes guest messages when guest mode is explicitly enabled", () => {
+    const updates = resolveTelegramAllowedUpdates({ guest: { enabled: true } });
+    expect(updates).toContain("guest_message");
+  });
 });
