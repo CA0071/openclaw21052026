@@ -6,6 +6,7 @@ Docs: https://docs.openclaw.ai
 
 ### Changes
 
+- Performance/models-config: add a targetProvider short-circuit to ensureOpenClawModelsJson so callers that already know the selected provider/model can skip full implicit-provider discovery when the on-disk provider entry structurally matches config. (#73261)
 - Agents/config: allow `agents.list[].experimental.localModelLean` so lean local-model mode can be enabled for one configured agent instead of globally.
 - Providers/xAI: add device-code OAuth login so remote and headless setups can authorize xAI without a localhost browser callback. (#84005) Thanks @fuller-stack-dev.
 
