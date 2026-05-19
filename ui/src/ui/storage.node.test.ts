@@ -704,6 +704,45 @@ describe("loadSettings default gateway URL derivation", () => {
     });
   });
 
+  it("falls back to main when restoring a threaded routed direct session", async () => {
+    setTestLocation({
+      protocol: "https:",
+      host: "gateway.example:8443",
+      pathname: "/",
+    });
+
+    const gwUrl = expectedGatewayUrl("");
+    const scopedKey = "openclaw.control.settings.v1:" + gwUrl;
+    localStorage.setItem(
+      scopedKey,
+      JSON.stringify({
+        gatewayUrl: gwUrl,
+        theme: "claw",
+        themeMode: "system",
+        chatFocusMode: false,
+        chatShowThinking: true,
+        chatShowToolCalls: true,
+        splitRatio: 0.6,
+        navCollapsed: false,
+        navWidth: 220,
+        navGroupsCollapsed: {},
+        borderRadius: 50,
+        sessionsByGateway: {
+          [gwUrl]: {
+            sessionKey: "agent:main:telegram:direct:12345:thread:12345:99",
+            lastActiveSessionKey: "agent:main:telegram:direct:12345:thread:12345:99",
+          },
+        },
+      }),
+    );
+
+    expect(loadSettings()).toMatchObject({
+      gatewayUrl: gwUrl,
+      sessionKey: "main",
+      lastActiveSessionKey: "main",
+    });
+  });
+
   it("falls back to main when restoring a per-account-channel-peer routed direct session", async () => {
     setTestLocation({
       protocol: "https:",
