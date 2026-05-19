@@ -926,10 +926,14 @@ export const doctorHandlers: GatewayRequestHandlers = {
       const nowMs = Date.now();
       const dreamingConfig = resolveDreamingConfig(cfg);
       const workspaceDir = normalizeTrimmedString((status as Record<string, unknown>).workspaceDir);
-      const configuredWorkspaces = resolveMemoryDreamingWorkspaces(cfg, {
-        primaryWorkspaceDir: workspaceDir,
-        primaryAgentId: agentId,
-      }).map((entry) => entry.workspaceDir);
+      const configuredWorkspaces = requestedAgentId
+        ? workspaceDir
+          ? [workspaceDir]
+          : []
+        : resolveMemoryDreamingWorkspaces(cfg, {
+            primaryWorkspaceDir: workspaceDir,
+            primaryAgentId: agentId,
+          }).map((entry) => entry.workspaceDir);
       const allWorkspaces =
         configuredWorkspaces.length > 0 ? configuredWorkspaces : workspaceDir ? [workspaceDir] : [];
       const storeStats =
