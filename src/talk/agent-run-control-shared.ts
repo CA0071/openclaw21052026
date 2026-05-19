@@ -287,6 +287,17 @@ export function formatRealtimeVoiceAgentQueueRejection(
     : "OpenClaw could not steer the active run.";
 }
 
+function isRealtimeVoiceAgentControlToolEvent(event: TalkEvent): boolean {
+  if (!event.type.startsWith("tool.")) {
+    return false;
+  }
+  const payload =
+    event.payload && typeof event.payload === "object"
+      ? (event.payload as Record<string, unknown>)
+      : {};
+  return normalizeOptionalString(payload.name) === REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME;
+}
+
 export function formatRealtimeVoiceAgentStatus(params: {
   active: boolean;
   recentEvents?: readonly TalkEvent[];
@@ -300,7 +311,9 @@ export function formatRealtimeVoiceAgentStatus(params: {
       : "I'm not working on an active request right now.";
   }
 
-  const toolEvent = recent.find((event) => event.type.startsWith("tool."));
+  const toolEvent = recent.find(
+    (event) => event.type.startsWith("tool.") && !isRealtimeVoiceAgentControlToolEvent(event),
+  );
   if (toolEvent) {
     const payload =
       toolEvent.payload && typeof toolEvent.payload === "object"

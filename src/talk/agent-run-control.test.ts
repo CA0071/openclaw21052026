@@ -282,6 +282,52 @@ describe("controlRealtimeVoiceAgentRun", () => {
     expect(deps.queueEmbeddedPiMessageWithOutcomeAsync).not.toHaveBeenCalled();
   });
 
+  it("skips control tool progress when reporting active run status", async () => {
+    const deps = createDeps({ activeSessionId: "session-active" });
+    const recentEvents = [
+      {
+        id: "event-1",
+        type: "tool.progress",
+        sessionId: "talk-1",
+        seq: 1,
+        timestamp: new Date(0).toISOString(),
+        mode: "realtime",
+        transport: "gateway-relay",
+        brain: "agent-consult",
+        payload: { name: "exec_command", phase: "running" },
+      },
+      {
+        id: "event-2",
+        type: "tool.progress",
+        sessionId: "talk-1",
+        seq: 2,
+        timestamp: new Date(1).toISOString(),
+        mode: "realtime",
+        transport: "gateway-relay",
+        brain: "agent-consult",
+        payload: { name: "openclaw_agent_control", phase: "status" },
+      },
+    ] satisfies TalkEvent[];
+
+    const result = await controlRealtimeVoiceAgentRun(
+      {
+        sessionKey: "agent:main:main",
+        text: "status",
+        mode: "status",
+        recentEvents,
+      },
+      deps,
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      mode: "status",
+      active: true,
+      message: "OpenClaw is working in exec_command (running).",
+    });
+    expect(deps.queueEmbeddedPiMessageWithOutcomeAsync).not.toHaveBeenCalled();
+  });
+
   it("returns a structured rejection when no run is active", async () => {
     const deps = createDeps({});
 

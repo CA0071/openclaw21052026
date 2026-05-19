@@ -669,6 +669,54 @@ describe("talk realtime gateway relay", () => {
     );
   });
 
+  it("forwards control-like transcripts when the linked relay run is already gone", async () => {
+    let bridgeRequest: RealtimeVoiceBridgeCreateRequest | undefined;
+    const bridge = {
+      connect: vi.fn(async () => undefined),
+      sendAudio: vi.fn(),
+      setMediaTimestamp: vi.fn(),
+      sendUserMessage: vi.fn(),
+      handleBargeIn: vi.fn(),
+      submitToolResult: vi.fn(),
+      acknowledgeMark: vi.fn(),
+      close: vi.fn(),
+      isConnected: vi.fn(() => true),
+    };
+    const provider: RealtimeVoiceProviderPlugin = {
+      id: "relay-test",
+      label: "Relay Test",
+      isConfigured: () => true,
+      createBridge: (req) => {
+        bridgeRequest = req;
+        return bridge;
+      },
+    };
+    const context = {
+      broadcastToConnIds: vi.fn(),
+      chatAbortControllers: new Map(),
+    } as never;
+    const session = createTalkRealtimeRelaySession({
+      context,
+      connId: "conn-1",
+      provider,
+      providerConfig: {},
+      instructions: "brief",
+      tools: [],
+    });
+    registerTalkRealtimeRelayAgentRun({
+      relaySessionId: session.relaySessionId,
+      connId: "conn-1",
+      sessionKey: "main",
+      runId: "stale-run",
+      callId: "call-1",
+    });
+
+    bridgeRequest?.onTranscript?.("user", "status", true);
+
+    expect(bridge.sendUserMessage).toHaveBeenCalledWith("status");
+    expect(bridge.submitToolResult).not.toHaveBeenCalled();
+  });
+
   it("aborts linked agent consult runs when the relay session closes", () => {
     const {
       abortController,

@@ -125,6 +125,20 @@ function abortRelayAgentRuns(session: RelaySession, reason: string): void {
   session.activeAgentToolCalls.clear();
 }
 
+function pruneInactiveRelayAgentRuns(session: RelaySession): number {
+  for (const runId of session.activeAgentRuns.keys()) {
+    if (!session.context.chatAbortControllers.has(runId)) {
+      session.activeAgentRuns.delete(runId);
+    }
+  }
+  for (const [callId, runId] of session.activeAgentToolCalls) {
+    if (!session.activeAgentRuns.has(runId)) {
+      session.activeAgentToolCalls.delete(callId);
+    }
+  }
+  return session.activeAgentRuns.size;
+}
+
 function submitRelayAgentControlProviderResults(
   session: RelaySession,
   result: RealtimeVoiceAgentControlResult,
@@ -297,7 +311,7 @@ export function createTalkRealtimeRelaySession(
       if (role === "user" && final && text.trim()) {
         if (
           relay &&
-          relay.activeAgentRuns.size > 0 &&
+          pruneInactiveRelayAgentRuns(relay) > 0 &&
           shouldAutoControlRealtimeVoiceAgentText(text)
         ) {
           void steerTalkRealtimeRelayAgentRun({
