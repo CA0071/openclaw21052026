@@ -454,7 +454,7 @@ describe("speech-core native voice-note routing", () => {
       expect(result.audioAsVoice).toBe(true);
       expect(result.text).toBeUndefined();
       expect(result.ttsSupplement).toBeUndefined();
-      mediaDir = result.audioPath ? path.dirname(result.audioPath) : undefined;
+      mediaDir = result.mediaUrl ? path.dirname(result.mediaUrl) : undefined;
     } finally {
       if (mediaDir) {
         rmSync(mediaDir, { recursive: true, force: true });
@@ -699,10 +699,8 @@ describe("speech-core native voice-note routing", () => {
       expect(synthesizeMock).toHaveBeenCalledOnce();
       const request = requireLatestSynthesisRequest("synthesis request");
       expect(request.text).toMatch(/^Ship it +text\.$/);
-      expect(String(request.text)).not.toMatch(
-        /(?:\u200D|\uFE0F|[\u{1F1E6}-\u{1F1FF}])/u,
-      );
-      mediaDir = result.mediaUrl ? path.dirname(result.mediaUrl) : undefined;
+      expect(String(request.text)).not.toMatch(/(?:\u200D|\uFE0F|[\u{1F1E6}-\u{1F1FF}])/u);
+      mediaDir = result.audioPath ? path.dirname(result.audioPath) : undefined;
     } finally {
       if (mediaDir) {
         rmSync(mediaDir, { recursive: true, force: true });
