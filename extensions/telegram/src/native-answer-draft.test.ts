@@ -1,0 +1,261 @@
+import { describe, expect, it, vi } from "vitest";
+import { createNativeTelegramAnswerDraftStream } from "./native-answer-draft.js";
+
+describe("createNativeTelegramAnswerDraftStream", () => {
+  const createMockApi = () => {
+    const sendMessageDraft = vi.fn(async () => {});
+    const sendMessage = vi.fn(async (_chatId: unknown, _text: string, _params?: unknown) => ({
+      message_id: 42,
+    }));
+    return { sendMessageDraft, sendMessage, api: { sendMessageDraft, sendMessage } };
+  };
+
+  it("returns undefined when sendMessageDraft is not available", () => {
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: { sendMessage: vi.fn() } as never,
+      chatId: 123,
+    });
+    expect(stream).toBeUndefined();
+  });
+
+  it("sends draft updates via sendMessageDraft", async () => {
+    const { api, sendMessageDraft } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    expect(stream).toBeDefined();
+    stream.update("Hello");
+    await stream.flush();
+
+    expect(sendMessageDraft).toHaveBeenCalledTimes(1);
+    expect(sendMessageDraft).toHaveBeenCalledWith(123, expect.any(Number), "Hello", undefined);
+  });
+
+  it("messageId returns undefined before stop, valid after", async () => {
+    const { api } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    expect(stream.messageId()).toBeUndefined();
+
+    stream.update("Hello world text");
+    await stream.flush();
+    expect(stream.messageId()).toBeUndefined();
+
+    await stream.stop();
+    expect(stream.messageId()).toBe(42);
+  });
+
+  it("stop calls sendMessage to materialize the final message", async () => {
+    const { api, sendMessage, sendMessageDraft } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    stream.update("Final answer");
+    await stream.flush();
+    expect(sendMessageDraft).toHaveBeenCalledTimes(1);
+
+    await stream.stop();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage).toHaveBeenCalledWith(123, "Final answer", undefined);
+    expect(stream.messageId()).toBe(42);
+  });
+
+  it("clear does not call deleteMessage (drafts are ephemeral)", async () => {
+    const { api } = createMockApi();
+    const deleteMessage = vi.fn();
+    (api as Record<string, unknown>).deleteMessage = deleteMessage;
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    stream.update("Some text");
+    await stream.flush();
+    await stream.clear();
+
+    expect(deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it("forceNewMessage allocates a new draftId", async () => {
+    const { api, sendMessageDraft } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    stream.update("First draft");
+    await stream.flush();
+    const firstDraftId = sendMessageDraft.mock.calls[0]?.[1];
+
+    stream.forceNewMessage();
+
+    stream.update("Second draft");
+    await stream.flush();
+    const secondDraftId = sendMessageDraft.mock.calls[1]?.[1];
+
+    expect(firstDraftId).not.toBe(secondDraftId);
+    expect(stream.messageId()).toBeUndefined();
+  });
+
+  it("truncates draft text exceeding 4096 chars", async () => {
+    const { api, sendMessageDraft } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    const longText = "x".repeat(5000);
+    stream.update(longText);
+    await stream.flush();
+
+    const sentText = sendMessageDraft.mock.calls[0]?.[2] as string;
+    expect(sentText.length).toBe(4096);
+  });
+
+  it("stops after sendMessageDraft error and falls back silently", async () => {
+    const sendMessageDraft = vi.fn(async () => {
+      throw new Error("Bad Request: method is unavailable");
+    });
+    const warn = vi.fn();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: { sendMessageDraft, sendMessage: vi.fn() } as never,
+      chatId: 123,
+      warn,
+    })!;
+
+    stream.update("Failing draft");
+    await stream.flush();
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("native answer draft failed"));
+
+    sendMessageDraft.mockClear();
+    stream.update("After failure");
+    await stream.flush();
+    expect(sendMessageDraft).not.toHaveBeenCalled();
+  });
+
+  it("sendMayHaveLanded returns false during streaming", async () => {
+    const { api } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    stream.update("Text");
+    await stream.flush();
+    expect(stream.sendMayHaveLanded?.()).toBe(false);
+  });
+
+  it("passes thread params to sendMessageDraft", async () => {
+    const { api, sendMessageDraft } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+      thread: { id: 456, scope: "dm" },
+    })!;
+
+    stream.update("Threaded text");
+    await stream.flush();
+
+    expect(sendMessageDraft).toHaveBeenCalledWith(123, expect.any(Number), "Threaded text", {
+      message_thread_id: 456,
+    });
+  });
+
+  it("passes reply params to final sendMessage", async () => {
+    const { api, sendMessage } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+      thread: { id: 456, scope: "dm" },
+      replyToMessageId: 789,
+    })!;
+
+    stream.update("Reply text");
+    await stream.stop();
+
+    expect(sendMessage).toHaveBeenCalledWith(
+      123,
+      "Reply text",
+      expect.objectContaining({
+        message_thread_id: 456,
+        reply_to_message_id: 789,
+        allow_sending_without_reply: true,
+      }),
+    );
+  });
+
+  it("deduplicates identical draft updates", async () => {
+    const { api, sendMessageDraft } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    stream.update("Same text");
+    await stream.flush();
+    stream.update("Same text");
+    await stream.flush();
+
+    expect(sendMessageDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("respects minInitialChars debounce", async () => {
+    const { api, sendMessageDraft } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+      minInitialChars: 20,
+    })!;
+
+    stream.update("short");
+    await stream.flush();
+    expect(sendMessageDraft).not.toHaveBeenCalled();
+
+    stream.update("this is long enough text");
+    await stream.flush();
+    expect(sendMessageDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("materialize calls stop and returns messageId", async () => {
+    const { api } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    stream.update("Materialize test");
+    const messageId = await stream.materialize?.();
+    expect(messageId).toBe(42);
+  });
+
+  it("applies renderText for parse mode on draft and final", async () => {
+    const { api, sendMessageDraft, sendMessage } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+      renderText: (text) => ({ text: `<b>${text}</b>`, parseMode: "HTML" }),
+    })!;
+
+    stream.update("bold");
+    await stream.flush();
+
+    expect(sendMessageDraft).toHaveBeenCalledWith(123, expect.any(Number), "<b>bold</b>", {
+      parse_mode: "HTML",
+    });
+
+    await stream.stop();
+    expect(sendMessage).toHaveBeenCalledWith(
+      123,
+      "bold",
+      expect.objectContaining({ parse_mode: "HTML" }),
+    );
+  });
+});

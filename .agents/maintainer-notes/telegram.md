@@ -6,7 +6,8 @@ Verified against Telegram Bot API 10.0, May 8 2026.
 
 ## Streaming
 
-- Do not reintroduce `sendMessageDraft` for answer streaming. Telegram drafts are ephemeral 30-second previews in private chats; final delivery still requires a separate `sendMessage`. OpenClaw uses `sendMessage` plus `editMessageText`, then finalizes in place so the user sees one persistent answer.
+- `sendMessageDraft` for answer streaming is supported via `native-answer-draft.ts` when `streaming.nativeTransport: true` + `mode: "partial"` + DM scope. Draft TTL (30s) is handled by continuous throttled updates; tool-progress drafts use a separate `draftId` (via `native-tool-progress-draft.ts`). Finalization always uses `sendMessage`. If `sendMessageDraft` is unavailable on the API client, falls back to `sendMessage+editMessageText` silently. Constraints: drafts are text-only (no buttons/media during preview); DM-only (groups always use edit-based streaming); >4096 chars truncated in draft, full text delivered on final.
+- When `streaming.nativeTransport` is false or unset, the default path uses `sendMessage` plus `editMessageText`, then finalizes in place so the user sees one persistent answer.
 - Streaming owns one visible preview message. Edit it forward. Do not send an extra final bubble unless the final edit genuinely failed.
 - Keep the first-preview debounce. If a provider sends token-sized deltas, coalesce them into cumulative preview text instead of removing the debounce.
 - Respect Telegram limits in the Telegram layer. Text over 4096 chars chains into continuation messages. Polls keep the current Bot API 12-option cap.
