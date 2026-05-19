@@ -302,7 +302,7 @@ export async function startManagedServiceUpdateHandoff(params: {
   const helperParams = {
     parentPid: params.parentPid ?? process.pid,
     parentExitTimeoutMs: Math.max(0, params.restartDelayMs ?? 0) + PARENT_EXIT_GRACE_MS,
-    cwd: params.root,
+    cwd: dir,
     commandArgv,
     commandLabel,
     handoffId: params.handoffId,
@@ -322,7 +322,7 @@ export async function startManagedServiceUpdateHandoff(params: {
     OPENCLAW_UPDATE_RUN_HANDOFF: "1",
   };
   const child = spawn(params.execPath ?? process.execPath, [scriptPath, paramsPath], {
-    cwd: params.root,
+    cwd: dir,
     env,
     detached: true,
     stdio: "ignore",
