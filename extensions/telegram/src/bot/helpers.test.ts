@@ -877,6 +877,13 @@ describe("renderTelegramTextEntities", () => {
     expect(renderTelegramTextEntities(text, entities)).toBe("```ts\nconst value = 1;\n```");
   });
 
+  it("uses a pre fence that cannot close inside content", () => {
+    const text = "before\n```\ninside";
+    const entities = [{ type: "pre", offset: 0, length: text.length, language: "md" }];
+
+    expect(renderTelegramTextEntities(text, entities)).toBe("````md\nbefore\n```\ninside\n````");
+  });
+
   it("renders links and formatting from original offsets", () => {
     const text = "Read docs now";
     const entities = [
