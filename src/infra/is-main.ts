@@ -12,14 +12,6 @@ type IsMainModuleOptions = {
   }>;
 };
 
-function resolveIsMainCwd(currentFile: string): string {
-  try {
-    return process.cwd();
-  } catch {
-    return path.dirname(currentFile);
-  }
-}
-
 function normalizePathCandidate(candidate: string | undefined, cwd: string): string | undefined {
   if (!candidate) {
     return undefined;
@@ -33,6 +25,14 @@ function normalizePathCandidate(candidate: string | undefined, cwd: string): str
   }
 }
 
+function resolveDefaultCwd(currentFile: string): string {
+  try {
+    return process.cwd();
+  } catch {
+    return path.dirname(currentFile);
+  }
+}
+
 export function isMainModule({
   currentFile,
   argv = process.argv,
@@ -40,7 +40,7 @@ export function isMainModule({
   cwd,
   wrapperEntryPairs = [],
 }: IsMainModuleOptions): boolean {
-  const resolvedCwd = cwd ?? resolveIsMainCwd(currentFile);
+  const resolvedCwd = cwd ?? resolveDefaultCwd(currentFile);
   const normalizedCurrent = normalizePathCandidate(currentFile, resolvedCwd);
   const normalizedArgv1 = normalizePathCandidate(argv[1], resolvedCwd);
 

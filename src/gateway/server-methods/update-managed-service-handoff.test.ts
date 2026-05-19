@@ -89,12 +89,14 @@ describe("managed service update handoff", () => {
     expect(args).toHaveLength(2);
     tempDirs.add(path.dirname(args[0] ?? result.logPath));
     const helperParams = JSON.parse(await fs.readFile(args[1] ?? "", "utf-8")) as {
+      cwd?: string;
       metaPath?: string;
       sentinelPath?: string;
     };
     expect(helperParams.metaPath).toMatch(/sentinel-meta\.json$/u);
     expect(helperParams.sentinelPath).toMatch(/restart-sentinel\.json$/u);
-    expect(options.cwd).toMatch(new RegExp(`${MANAGED_SERVICE_UPDATE_HANDOFF_TEMP_PREFIX}`));
+    expect(options.cwd).toBe(os.homedir());
+    expect(helperParams.cwd).toBe(os.homedir());
     expect(options.detached).toBe(true);
     expect(options.env.KEEP_ME).toBe("1");
     for (const [key, value] of Object.entries(serviceIdentityEnv)) {
@@ -107,33 +109,6 @@ describe("managed service update handoff", () => {
     }
     expect(options.env.OPENCLAW_UPDATE_RUN_HANDOFF).toBe("1");
     expect(options.env[CONTROL_PLANE_UPDATE_SENTINEL_META_ENV]).toMatch(/sentinel-meta\.json$/u);
-  });
-
-  it("uses the durable handoff temp directory instead of the package root as cwd", async () => {
-    const { startManagedServiceUpdateHandoff } =
-      await import("./update-managed-service-handoff.js");
-
-    await startManagedServiceUpdateHandoff({
-      root: "/tmp/openclaw-package-root",
-      parentPid: 12345,
-      execPath: "/usr/local/bin/node",
-      argv1: "/opt/openclaw/openclaw.mjs",
-      env: {},
-      meta: {},
-    });
-
-    const [, args, options] = spawnMock.mock.calls.at(-1) as unknown as [
-      string,
-      string[],
-      { env: NodeJS.ProcessEnv; detached?: boolean; cwd?: string },
-    ];
-    tempDirs.add(path.dirname(args[0] ?? ""));
-    const helperParams = JSON.parse(await fs.readFile(args[1] ?? "", "utf-8")) as {
-      cwd?: string;
-    };
-    expect(options.cwd).toBe(path.dirname(args[0] ?? ""));
-    expect(helperParams.cwd).toBe(path.dirname(args[0] ?? ""));
-    expect(helperParams.cwd).not.toBe("/tmp/openclaw-package-root");
   });
 
   it("does not overwrite a restart sentinel owned by another startup task", async () => {

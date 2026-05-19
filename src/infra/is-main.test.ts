@@ -1,11 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isMainModule } from "./is-main.js";
 
 describe("isMainModule", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("returns true when argv[1] matches current file", () => {
     expect(
       isMainModule({
@@ -15,6 +11,23 @@ describe("isMainModule", () => {
         env: {},
       }),
     ).toBe(true);
+  });
+
+  it("falls back to the current file directory when process.cwd is unavailable", () => {
+    const cwdSpy = vi.spyOn(process, "cwd").mockImplementation(() => {
+      throw Object.assign(new Error("uv_cwd"), { code: "ENOENT", syscall: "uv_cwd" });
+    });
+    try {
+      expect(
+        isMainModule({
+          currentFile: "/repo/dist/index.js",
+          argv: ["node", "/repo/dist/index.js"],
+          env: {},
+        }),
+      ).toBe(true);
+    } finally {
+      cwdSpy.mockRestore();
+    }
   });
 
   it("returns true under PM2 when pm_exec_path matches current file", () => {
@@ -102,22 +115,5 @@ describe("isMainModule", () => {
         env: {},
       }),
     ).toBe(false);
-  });
-
-  it("does not throw when the process cwd was removed before startup", () => {
-    vi.spyOn(process, "cwd").mockImplementation(() => {
-      throw Object.assign(new Error("ENOENT: no such file or directory, uv_cwd"), {
-        code: "ENOENT",
-        syscall: "uv_cwd",
-      });
-    });
-
-    expect(
-      isMainModule({
-        currentFile: "/repo/dist/index.js",
-        argv: ["node", "/repo/dist/index.js"],
-        env: {},
-      }),
-    ).toBe(true);
   });
 });
