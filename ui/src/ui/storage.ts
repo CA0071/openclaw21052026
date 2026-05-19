@@ -172,11 +172,13 @@ function isHistoricalRoutedSessionKey(value: string | undefined): boolean {
   if (parts.length === 4) {
     return first === "direct" && Boolean(second);
   }
-  if (parts.length === 5) {
-    return Boolean(first) && (second === "direct" || second === "group") && Boolean(third);
-  }
-  if (parts.length === 6) {
-    return Boolean(first) && Boolean(second) && third === "direct" && Boolean(fourth);
+  if (parts.length >= 5 && parts.length <= 7) {
+    if (Boolean(first) && (second === "direct" || second === "group") && Boolean(third)) {
+      return true;
+    }
+    if (Boolean(first) && Boolean(second) && (third === "direct" || third === "group") && Boolean(fourth)) {
+      return true;
+    }
   }
   return false;
 }

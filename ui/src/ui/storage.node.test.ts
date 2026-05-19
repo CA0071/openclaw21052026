@@ -743,6 +743,84 @@ describe("loadSettings default gateway URL derivation", () => {
     });
   });
 
+  it("falls back to main when restoring a routed group session with thread suffix", async () => {
+    setTestLocation({
+      protocol: "https:",
+      host: "gateway.example:8443",
+      pathname: "/",
+    });
+
+    const gwUrl = expectedGatewayUrl("");
+    const scopedKey = `openclaw.control.settings.v1:${gwUrl}`;
+    localStorage.setItem(
+      scopedKey,
+      JSON.stringify({
+        gatewayUrl: gwUrl,
+        theme: "claw",
+        themeMode: "system",
+        chatFocusMode: false,
+        chatShowThinking: true,
+        chatShowToolCalls: true,
+        splitRatio: 0.6,
+        navCollapsed: false,
+        navWidth: 220,
+        navGroupsCollapsed: {},
+        borderRadius: 50,
+        sessionsByGateway: {
+          [gwUrl]: {
+            sessionKey: "agent:main:feishu:group:chat_456:thread_abc",
+            lastActiveSessionKey: "agent:main:feishu:group:chat_456:thread_abc",
+          },
+        },
+      }),
+    );
+
+    expect(loadSettings()).toMatchObject({
+      gatewayUrl: gwUrl,
+      sessionKey: "main",
+      lastActiveSessionKey: "main",
+    });
+  });
+
+  it("falls back to main when restoring a per-account routed group session with topic suffix", async () => {
+    setTestLocation({
+      protocol: "https:",
+      host: "gateway.example:8443",
+      pathname: "/",
+    });
+
+    const gwUrl = expectedGatewayUrl("");
+    const scopedKey = `openclaw.control.settings.v1:${gwUrl}`;
+    localStorage.setItem(
+      scopedKey,
+      JSON.stringify({
+        gatewayUrl: gwUrl,
+        theme: "claw",
+        themeMode: "system",
+        chatFocusMode: false,
+        chatShowThinking: true,
+        chatShowToolCalls: true,
+        splitRatio: 0.6,
+        navCollapsed: false,
+        navWidth: 220,
+        navGroupsCollapsed: {},
+        borderRadius: 50,
+        sessionsByGateway: {
+          [gwUrl]: {
+            sessionKey: "agent:main:feishu:acct_abc:group:chat_456:topic_travel",
+            lastActiveSessionKey: "agent:main:feishu:acct_abc:group:chat_456:topic_travel",
+          },
+        },
+      }),
+    );
+
+    expect(loadSettings()).toMatchObject({
+      gatewayUrl: gwUrl,
+      sessionKey: "main",
+      lastActiveSessionKey: "main",
+    });
+  });
+
   it.each([
     "agent:main:subagent:direct:user-1",
     "agent:main:subagent:worker:direct:user-1",
