@@ -4,7 +4,9 @@ import {
   extractContentFromMessage,
   extractTextFromMessage,
   extractThinkingFromMessage,
+  formatTokens,
   isCommandMessage,
+  resolveSessionFooterTokenTotal,
   sanitizeRenderableText,
 } from "./tui-formatters.js";
 
@@ -502,9 +504,43 @@ describe("sanitizeRenderableText", () => {
   });
 
   it("redacts heavily corrupted lines even inside fenced code blocks", () => {
-    const input = `Header\n\`\`\`\n${"�".repeat(40)}\n\`\`\`\nFooter`;
+    const input = `Header\n\`\`\`\n${"\uFFFD".repeat(40)}\n\`\`\`\nFooter`;
+
     const sanitized = sanitizeRenderableText(input);
 
     expect(sanitized).toContain("[binary data omitted]");
+  });
+});
+
+describe("resolveSessionFooterTokenTotal", () => {
+  it("prefers explicit totalTokens", () => {
+    expect(
+      resolveSessionFooterTokenTotal({
+        totalTokens: 42,
+        inputTokens: 10,
+        outputTokens: 5,
+        contextTokens: 200_000,
+      }),
+    ).toBe(42);
+  });
+
+  it("defaults to zero when context is known but total is stale or missing", () => {
+    expect(
+      resolveSessionFooterTokenTotal({
+        inputTokens: 1200,
+        outputTokens: 300,
+        contextTokens: 200_000,
+      }),
+    ).toBe(0);
+  });
+
+  it("defaults to zero usage when only context window is known", () => {
+    expect(resolveSessionFooterTokenTotal({ contextTokens: 200_000 })).toBe(0);
+  });
+});
+
+describe("formatTokens", () => {
+  it("shows zero usage against a known context window", () => {
+    expect(formatTokens(0, 200_000)).toBe("tokens 0/200k (0%)");
   });
 });
