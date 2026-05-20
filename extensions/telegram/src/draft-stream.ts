@@ -28,6 +28,8 @@ export type TelegramDraftStream = {
   forceNewMessage: () => void;
   /** True when a preview sendMessage was attempted but the response was lost. */
   sendMayHaveLanded?: () => boolean;
+  /** True when the draft is actively streaming (not stopped, not finalized). */
+  isActive?: () => boolean;
 };
 
 type TelegramDraftPreview = {
