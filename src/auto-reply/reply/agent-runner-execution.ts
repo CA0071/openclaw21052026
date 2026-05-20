@@ -3,6 +3,7 @@ import {
   hasOutboundReplyContent,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
+import { listAgentEntries } from "../../agents/agent-scope-config.js";
 import {
   clearAutoFallbackPrimaryProbeSelection,
   entryMatchesAutoFallbackPrimaryProbe,
@@ -692,9 +693,99 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   });
 }
 
-const CONTEXT_OVERFLOW_RESET_HINT =
-  "\n\nTo prevent this, increase your compaction buffer by setting " +
-  "`agents.defaults.compaction.reserveTokensFloor` to 20000 or higher in your config.";
+const DEFAULT_RESERVE_TOKENS_FLOOR = 20_000;
+
+export function computeContextAwareReserveTokensFloor(contextWindow: number | undefined): number {
+  if (typeof contextWindow !== "number" || contextWindow <= 0) {
+    return DEFAULT_RESERVE_TOKENS_FLOOR;
+  }
+  if (contextWindow >= 1_000_000) {
+    return 100_000;
+  }
+  if (contextWindow >= 200_000) {
+    return 50_000;
+  }
+  if (contextWindow >= 100_000) {
+    return 35_000;
+  }
+  return DEFAULT_RESERVE_TOKENS_FLOOR;
+}
+
+function resolveContextWindowForCompactionHint(params: {
+  cfg: FollowupRun["run"]["config"];
+  primaryProvider?: string;
+  primaryModel?: string;
+  runtimeProvider?: string;
+  runtimeModel?: string;
+  agentId?: string;
+  activeSessionEntry?: SessionEntry;
+}): number | undefined {
+  let modelWindow: number | undefined;
+  const runtimeProvider = params.runtimeProvider ?? params.activeSessionEntry?.modelProvider;
+  const runtimeModel = params.runtimeModel ?? params.activeSessionEntry?.model;
+  if (runtimeProvider && runtimeModel) {
+    const resolved = resolveContextTokensForModel({
+      cfg: params.cfg,
+      provider: runtimeProvider,
+      model: runtimeModel,
+      allowAsyncLoad: false,
+    });
+    if (typeof resolved === "number" && resolved > 0) {
+      modelWindow = resolved;
+    }
+  }
+  if (modelWindow === undefined && params.primaryProvider && params.primaryModel) {
+    const resolved = resolveContextTokensForModel({
+      cfg: params.cfg,
+      provider: params.primaryProvider,
+      model: params.primaryModel,
+      allowAsyncLoad: false,
+    });
+    if (typeof resolved === "number" && resolved > 0) {
+      modelWindow = resolved;
+    }
+  }
+  const agentCap = resolveAgentContextTokensCap(params.cfg, params.agentId);
+  if (typeof agentCap === "number" && agentCap > 0) {
+    return modelWindow !== undefined ? Math.min(agentCap, modelWindow) : agentCap;
+  }
+  if (modelWindow !== undefined) {
+    return modelWindow;
+  }
+  const sessionTokens = params.activeSessionEntry?.contextTokens;
+  if (typeof sessionTokens === "number" && Number.isFinite(sessionTokens) && sessionTokens > 0) {
+    return Math.floor(sessionTokens);
+  }
+  return undefined;
+}
+
+function resolveAgentContextTokensCap(
+  cfg: FollowupRun["run"]["config"],
+  agentId?: string,
+): number | undefined {
+  if (agentId) {
+    const entry = listAgentEntries(cfg).find(
+      (e) => e.id?.trim().toLowerCase() === agentId.trim().toLowerCase(),
+    );
+    const entryTokens = entry?.contextTokens;
+    if (typeof entryTokens === "number" && entryTokens > 0) {
+      return Math.floor(entryTokens);
+    }
+  }
+  const defaults = cfg?.agents?.defaults?.contextTokens;
+  if (typeof defaults === "number" && defaults > 0) {
+    return Math.floor(defaults);
+  }
+  return undefined;
+}
+
+function buildContextOverflowResetHint(contextWindowTokens: number | undefined): string {
+  const reserveFloor = computeContextAwareReserveTokensFloor(contextWindowTokens);
+  return (
+    "\n\nTo prevent this, increase your compaction buffer by setting " +
+    `\`agents.defaults.compaction.reserveTokensFloor\` to ${reserveFloor} or higher in your config.`
+  );
+}
 
 type ModelRefLike = {
   provider: string;
@@ -845,11 +936,22 @@ export function buildContextOverflowRecoveryText(params: {
   agentId?: string;
   primaryProvider?: string;
   primaryModel?: string;
+  runtimeProvider?: string;
+  runtimeModel?: string;
   activeSessionEntry?: SessionEntry;
 }): string {
   const prefix = params.duringCompaction
     ? "⚠️ Context limit exceeded during compaction. I've reset our conversation to start fresh - please try again."
     : "⚠️ Context limit exceeded. I've reset our conversation to start fresh - please try again.";
+  const primaryContextWindow = resolveContextWindowForCompactionHint({
+    cfg: params.cfg,
+    primaryProvider: params.primaryProvider,
+    primaryModel: params.primaryModel,
+    runtimeProvider: params.runtimeProvider,
+    runtimeModel: params.runtimeModel,
+    agentId: params.agentId,
+    activeSessionEntry: params.activeSessionEntry,
+  });
   return (
     prefix +
     (resolveHeartbeatBleedHint({
@@ -858,7 +960,7 @@ export function buildContextOverflowRecoveryText(params: {
       primaryProvider: params.primaryProvider,
       primaryModel: params.primaryModel,
       activeSessionEntry: params.activeSessionEntry,
-    }) ?? CONTEXT_OVERFLOW_RESET_HINT)
+    }) ?? buildContextOverflowResetHint(primaryContextWindow))
   );
 }
 
@@ -2202,6 +2304,8 @@ export async function runAgentTurnWithFallback(params: {
               agentId: params.followupRun.run.agentId,
               primaryProvider: params.followupRun.run.provider,
               primaryModel: params.followupRun.run.model,
+              runtimeProvider: fallbackProvider,
+              runtimeModel: fallbackModel,
               activeSessionEntry: params.getActiveSessionEntry(),
             }),
           }),
@@ -2333,6 +2437,8 @@ export async function runAgentTurnWithFallback(params: {
               agentId: params.followupRun.run.agentId,
               primaryProvider: params.followupRun.run.provider,
               primaryModel: params.followupRun.run.model,
+              runtimeProvider: fallbackProvider,
+              runtimeModel: fallbackModel,
               activeSessionEntry: params.getActiveSessionEntry(),
             }),
           }),
