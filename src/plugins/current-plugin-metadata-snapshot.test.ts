@@ -16,11 +16,13 @@ import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 function createSnapshot(
   params: {
     config?: Parameters<typeof resolveInstalledPluginIndexPolicyHash>[0];
+    pluginIds?: readonly string[];
     workspaceDir?: string;
   } = {},
 ): PluginMetadataSnapshot {
   return {
     policyHash: resolveInstalledPluginIndexPolicyHash(params.config),
+    ...(params.pluginIds !== undefined ? { pluginIds: params.pluginIds } : {}),
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
     index: {
       version: 1,
@@ -139,6 +141,19 @@ describe("current plugin metadata snapshot", () => {
         requireDefaultDiscoveryContext: true,
       }),
     ).toBe(snapshot);
+  });
+
+  it("rejects configless default-discovery reuse for scoped snapshots", () => {
+    const config = { plugins: { allow: ["demo"] } };
+    const snapshot = createSnapshot({ config, pluginIds: ["demo"] });
+    setCurrentPluginMetadataSnapshot(snapshot, { config });
+
+    expect(getCurrentPluginMetadataSnapshot({ config })).toBe(snapshot);
+    expect(
+      getCurrentPluginMetadataSnapshot({
+        allowWorkspaceScopedSnapshot: true,
+      }),
+    ).toBeUndefined();
   });
 
   it("rejects a current snapshot when env-resolved plugin load paths change", () => {

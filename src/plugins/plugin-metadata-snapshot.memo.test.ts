@@ -4,10 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InstalledPluginIndex } from "./installed-plugin-index.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.js";
-import {
-  clearLoadPluginMetadataSnapshotMemo,
-  loadPluginMetadataSnapshot,
-} from "./plugin-metadata-snapshot.js";
+import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 
 const loadPluginRegistrySnapshotWithMetadata = vi.hoisted(() => vi.fn());
 const loadPluginManifestRegistryForInstalledIndex = vi.hoisted(() => vi.fn());
@@ -31,6 +28,8 @@ vi.mock("./manifest-registry-installed.js", async (importOriginal) => {
 });
 
 const tempDirs: string[] = [];
+let clearLoadPluginMetadataSnapshotMemo: typeof import("./plugin-metadata-snapshot.js").clearLoadPluginMetadataSnapshotMemo;
+let loadPluginMetadataSnapshot: typeof import("./plugin-metadata-snapshot.js").loadPluginMetadataSnapshot;
 
 function tempStateDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-metadata-memo-"));
@@ -193,7 +192,7 @@ function makeManifestRegistry(pluginId = "demo"): PluginManifestRegistry {
 }
 
 function firstPlugin(
-  snapshot: ReturnType<typeof loadPluginMetadataSnapshot>,
+  snapshot: PluginMetadataSnapshot,
 ): PluginManifestRecord {
   const plugin = snapshot.plugins[0];
   if (!plugin) {
@@ -213,7 +212,11 @@ function firstCommandAlias(
 }
 
 describe("loadPluginMetadataSnapshot process memo", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.resetModules();
+    ({ clearLoadPluginMetadataSnapshotMemo, loadPluginMetadataSnapshot } = await import(
+      "./plugin-metadata-snapshot.js"
+    ));
     clearLoadPluginMetadataSnapshotMemo();
     loadPluginRegistrySnapshotWithMetadata.mockReset();
     loadPluginManifestRegistryForInstalledIndex.mockReset();
@@ -252,6 +255,37 @@ describe("loadPluginMetadataSnapshot process memo", () => {
     expect(third.plugins[0]?.commandAliases?.[0]?.name).toBe("demo-command");
     expect(second.manifestRegistry.plugins[0]).toBe(second.plugins[0]);
     expect(second.byPluginId.get("demo")).toBe(second.plugins[0]);
+  });
+
+  it("keeps scoped and unscoped metadata snapshots in separate memo slots", () => {
+    const index = makeIndex();
+    loadPluginRegistrySnapshotWithMetadata.mockReturnValue({
+      source: "provided",
+      snapshot: index,
+      diagnostics: [],
+    });
+
+    const scoped = loadPluginMetadataSnapshot({
+      config: {},
+      env: {},
+      index,
+      pluginIds: ["demo"],
+    });
+    const unscoped = loadPluginMetadataSnapshot({
+      config: {},
+      env: {},
+      index,
+    });
+
+    expect(scoped.pluginIds).toEqual(["demo"]);
+    expect(unscoped.pluginIds).toBeUndefined();
+    expect(loadPluginManifestRegistryForInstalledIndex).toHaveBeenCalledTimes(2);
+    expect(loadPluginManifestRegistryForInstalledIndex.mock.calls[0]?.[0]).toMatchObject({
+      pluginIds: ["demo"],
+    });
+    expect(loadPluginManifestRegistryForInstalledIndex.mock.calls[1]?.[0]).not.toHaveProperty(
+      "pluginIds",
+    );
   });
 
   it("memoizes policy-stale derived snapshots used by validation callers", () => {
