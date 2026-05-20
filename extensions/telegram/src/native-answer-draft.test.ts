@@ -94,13 +94,13 @@ describe("createNativeTelegramAnswerDraftStream", () => {
 
     stream.update("First draft");
     await stream.flush();
-    const firstDraftId = sendMessageDraft.mock.calls[0]![1];
+    const firstDraftId = sendMessageDraft.mock.calls[0][1];
 
     stream.forceNewMessage();
 
     stream.update("Second draft");
     await stream.flush();
-    const secondDraftId = sendMessageDraft.mock.calls[1]![1];
+    const secondDraftId = sendMessageDraft.mock.calls[1][1];
 
     expect(firstDraftId).not.toBe(secondDraftId);
     expect(stream.messageId()).toBeUndefined();
@@ -117,7 +117,7 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     stream.update(longText);
     await stream.flush();
 
-    const sentText = sendMessageDraft.mock.calls[0]![2];
+    const sentText = sendMessageDraft.mock.calls[0][2];
     expect(sentText.length).toBe(4096);
   });
 
