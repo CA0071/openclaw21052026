@@ -191,9 +191,7 @@ function makeManifestRegistry(pluginId = "demo"): PluginManifestRegistry {
   return { plugins: [plugin], diagnostics: [] };
 }
 
-function firstPlugin(
-  snapshot: PluginMetadataSnapshot,
-): PluginManifestRecord {
+function firstPlugin(snapshot: PluginMetadataSnapshot): PluginManifestRecord {
   const plugin = snapshot.plugins[0];
   if (!plugin) {
     throw new Error("expected memo test fixture plugin");
@@ -214,9 +212,8 @@ function firstCommandAlias(
 describe("loadPluginMetadataSnapshot process memo", () => {
   beforeEach(async () => {
     vi.resetModules();
-    ({ clearLoadPluginMetadataSnapshotMemo, loadPluginMetadataSnapshot } = await import(
-      "./plugin-metadata-snapshot.js"
-    ));
+    ({ clearLoadPluginMetadataSnapshotMemo, loadPluginMetadataSnapshot } =
+      await import("./plugin-metadata-snapshot.js"));
     clearLoadPluginMetadataSnapshotMemo();
     loadPluginRegistrySnapshotWithMetadata.mockReset();
     loadPluginManifestRegistryForInstalledIndex.mockReset();
