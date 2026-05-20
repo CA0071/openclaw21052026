@@ -162,6 +162,14 @@ const loadSessionEntryMock = runtimeMocks.loadSessionEntry;
 const registerApnsRegistrationVi = runtimeMocks.registerApnsRegistration;
 const normalizeChannelIdVi = runtimeMocks.normalizeChannelId;
 
+const execEventHeartbeatOptions = (sessionKey?: string) => ({
+  source: "exec-event",
+  intent: "event",
+  reason: "exec-event",
+  coalesceMs: 0,
+  ...(sessionKey ? { sessionKey } : {}),
+});
+
 function buildCtx(
   opts: { authorizeNodeSystemRunEvent?: NodeEventContext["authorizeNodeSystemRunEvent"] } = {},
 ): NodeEventContext {
@@ -291,10 +299,7 @@ describe("node exec events", () => {
         trusted: false,
       },
     );
-    expect(requestHeartbeatMock).toHaveBeenCalledWith({
-      reason: "exec-event",
-      sessionKey: "agent:main:main",
-    });
+    expect(requestHeartbeatMock).toHaveBeenCalledWith(execEventHeartbeatOptions("agent:main:main"));
   });
 
   it("rejects exec lifecycle events without a pending node run", async () => {
@@ -389,14 +394,14 @@ describe("node exec events", () => {
         trusted: false,
       },
     );
-    expect(requestHeartbeatMock).toHaveBeenNthCalledWith(1, {
-      reason: "exec-event",
-      sessionKey: "agent:main:main",
-    });
-    expect(requestHeartbeatMock).toHaveBeenNthCalledWith(2, {
-      reason: "exec-event",
-      sessionKey: "agent:main:main",
-    });
+    expect(requestHeartbeatMock).toHaveBeenNthCalledWith(
+      1,
+      execEventHeartbeatOptions("agent:main:main"),
+    );
+    expect(requestHeartbeatMock).toHaveBeenNthCalledWith(
+      2,
+      execEventHeartbeatOptions("agent:main:main"),
+    );
     expect(
       registry.authorizeSystemRunEvent({
         nodeId: "node-1",
@@ -432,7 +437,7 @@ describe("node exec events", () => {
         trusted: false,
       },
     );
-    expect(requestHeartbeatMock).toHaveBeenCalledWith({ reason: "exec-event" });
+    expect(requestHeartbeatMock).toHaveBeenCalledWith(execEventHeartbeatOptions());
   });
 
   it("accepts legacy exec.finished events when authorization matches without runId", async () => {
@@ -468,10 +473,7 @@ describe("node exec events", () => {
         trusted: false,
       },
     );
-    expect(requestHeartbeatMock).toHaveBeenCalledWith({
-      reason: "exec-event",
-      sessionKey: "agent:main:main",
-    });
+    expect(requestHeartbeatMock).toHaveBeenCalledWith(execEventHeartbeatOptions("agent:main:main"));
   });
 
   it("dedupes duplicate exec.finished events for the same runId on the same session", async () => {
@@ -532,10 +534,9 @@ describe("node exec events", () => {
         trusted: false,
       },
     );
-    expect(requestHeartbeatMock).toHaveBeenCalledWith({
-      reason: "exec-event",
-      sessionKey: "agent:main:node-node-2",
-    });
+    expect(requestHeartbeatMock).toHaveBeenCalledWith(
+      execEventHeartbeatOptions("agent:main:node-node-2"),
+    );
   });
 
   it("suppresses noisy exec.finished success events with empty output", async () => {
@@ -571,7 +572,7 @@ describe("node exec events", () => {
     expect(text.startsWith("Exec finished (node=node-2 id=run-long, code 0)\n")).toBe(true);
     expect(text.endsWith("…")).toBe(true);
     expect(text.length).toBeLessThan(280);
-    expect(requestHeartbeatMock).toHaveBeenCalledWith({ reason: "exec-event" });
+    expect(requestHeartbeatMock).toHaveBeenCalledWith(execEventHeartbeatOptions());
   });
 
   it("enqueues exec.denied events with reason", async () => {
@@ -595,10 +596,7 @@ describe("node exec events", () => {
         trusted: false,
       },
     );
-    expect(requestHeartbeatMock).toHaveBeenCalledWith({
-      reason: "exec-event",
-      sessionKey: "agent:demo:main",
-    });
+    expect(requestHeartbeatMock).toHaveBeenCalledWith(execEventHeartbeatOptions("agent:demo:main"));
   });
 
   it("suppresses exec.started when notifyOnExit is false", async () => {
