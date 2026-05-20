@@ -1,11 +1,13 @@
 import type {
   GeneratedImageAsset,
   ImageGenerationProvider,
+  ImageGenerationRequest,
 } from "openclaw/plugin-sdk/image-generation";
 import {
   DEFAULT_COMFY_MODEL,
   setComfyFetchGuardForTesting,
   isComfyCapabilityConfigured,
+  isComfyDimensionsConfigured,
   runComfyWorkflow,
 } from "./workflow-runtime.js";
 
@@ -26,8 +28,8 @@ export function buildComfyImageGenerationProvider(): ImageGenerationProvider {
     capabilities: {
       generate: {
         maxCount: 1,
-        supportsSize: false,
-        supportsAspectRatio: false,
+        supportsSize: isComfyDimensionsConfigured(cfg),
+        supportsAspectRatio: isComfyDimensionsConfigured(cfg),
         supportsResolution: false,
       },
       edit: {
@@ -39,7 +41,7 @@ export function buildComfyImageGenerationProvider(): ImageGenerationProvider {
         supportsResolution: false,
       },
     },
-    async generateImage(req) {
+    async generateImage(req: ImageGenerationRequest) {
       if ((req.inputImages?.length ?? 0) > 1) {
         throw new Error("Comfy image generation currently supports at most one reference image");
       }
@@ -54,6 +56,8 @@ export function buildComfyImageGenerationProvider(): ImageGenerationProvider {
         capability: "image",
         outputKinds: ["images"],
         inputImage: req.inputImages?.[0],
+        aspectRatio: req.aspectRatio,
+        size: req.size,
       });
 
       const images: GeneratedImageAsset[] = result.assets.map((asset) => ({
