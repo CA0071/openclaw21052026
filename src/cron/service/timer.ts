@@ -932,39 +932,38 @@ export function applyJobResult(
   // separate counter so opt-in skip alerts do not affect retry behavior.
   const alertConfig = resolveFailureAlert(state, job);
   if (result.status === "error") {
-    if (!opts?.isManual) {
-      job.state.consecutiveErrors = (job.state.consecutiveErrors ?? 0) + 1;
-      job.state.consecutiveSkipped = 0;
+    job.state.consecutiveErrors = (job.state.consecutiveErrors ?? 0) + 1;
+    job.state.consecutiveSkipped = 0;
+    maybeEmitFailureAlert(state, {
+      job,
+      alertConfig,
+      status: "error",
+      error: result.error,
+      consecutiveCount: job.state.consecutiveErrors,
+    });
+  } else if (result.status === "skipped") {
+    job.state.consecutiveErrors = 0;
+    job.state.consecutiveSkipped = (job.state.consecutiveSkipped ?? 0) + 1;
+    if (alertConfig?.includeSkipped) {
       maybeEmitFailureAlert(state, {
         job,
         alertConfig,
-        status: "error",
+        status: "skipped",
         error: result.error,
-        consecutiveCount: job.state.consecutiveErrors,
+        consecutiveCount: job.state.consecutiveSkipped,
       });
-    }
-  } else if (result.status === "skipped") {
-    if (!opts?.isManual) {
-      job.state.consecutiveErrors = 0;
-      job.state.consecutiveSkipped = (job.state.consecutiveSkipped ?? 0) + 1;
-      if (alertConfig?.includeSkipped) {
-        maybeEmitFailureAlert(state, {
-          job,
-          alertConfig,
-          status: "skipped",
-          error: result.error,
-          consecutiveCount: job.state.consecutiveSkipped,
-        });
-      } else {
-        job.state.lastFailureAlertAtMs = undefined;
-      }
+    } else {
+      job.state.lastFailureAlertAtMs = undefined;
     }
   } else {
+    job.state.consecutiveErrors = 0;
+    job.state.consecutiveSkipped = 0;
+    // Only clear failure-alert cooldown for scheduled successes; manual
+    // verification runs should not reset the cooldown so that a later
+    // scheduled failure still respects the original alert interval.
     if (!opts?.isManual) {
-      job.state.consecutiveErrors = 0;
-      job.state.consecutiveSkipped = 0;
+      job.state.lastFailureAlertAtMs = undefined;
     }
-    job.state.lastFailureAlertAtMs = undefined;
   }
 
   const wouldDelete =

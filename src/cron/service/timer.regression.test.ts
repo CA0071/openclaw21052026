@@ -2191,7 +2191,7 @@ describe("cron service timer regressions", () => {
     expect(shouldDelete).toBe(false);
   });
 
-  it("manual error run does not increment consecutiveErrors (#83933)", () => {
+  it("manual error run still increments consecutiveErrors for alerts (#83933)", () => {
     const startedAt = Date.parse("2026-05-20T10:00:00.000Z");
     const endedAt = startedAt + 100;
     const state = createCronServiceState({
@@ -2219,10 +2219,11 @@ describe("cron service timer regressions", () => {
       { isManual: true },
     );
 
-    expect(job.state.consecutiveErrors).toBe(3);
+    // Manual runs still increment counters so failure alerts keep working
+    expect(job.state.consecutiveErrors).toBe(4);
   });
 
-  it("manual success run does not reset consecutiveErrors (#83933)", () => {
+  it("manual success run still resets consecutiveErrors (#83933)", () => {
     const startedAt = Date.parse("2026-05-20T10:05:00.000Z");
     const endedAt = startedAt + 100;
     const state = createCronServiceState({
@@ -2250,6 +2251,7 @@ describe("cron service timer regressions", () => {
       { isManual: true },
     );
 
-    expect(job.state.consecutiveErrors).toBe(3);
+    // Manual success resets counters; only lastFailureAlertAtMs is preserved
+    expect(job.state.consecutiveErrors).toBe(0);
   });
 });
