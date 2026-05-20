@@ -623,18 +623,17 @@ describe("resolveDeliveryTarget", () => {
     expect(result.ok).toBe(true);
     expect(result.to).toBe("-100200300");
     expect(result.threadId).toBe(77);
-    expect(normalizeTelegramTargetForDeliveryTest).toHaveBeenCalledWith("-100200300");
-    expect(normalizeTelegramTargetForDeliveryTest).toHaveBeenCalledWith("-100200300:topic:77");
+    expect(normalizeTelegramTargetForDeliveryTest).not.toHaveBeenCalled();
   });
 
-  it("drops carried threadId instead of throwing when target normalization fails", async () => {
+  it("keeps parsed Telegram topic threadId when route parsing succeeds without target normalization", async () => {
     setLastSessionEntry({
       sessionId: "sess-telegram-topic-invalid",
       lastChannel: "telegram",
       lastTo: "-100200300:topic:77",
       lastThreadId: "77",
     });
-    normalizeTelegramTargetForDeliveryTest.mockImplementationOnce(() => {
+    normalizeTelegramTargetForDeliveryTest.mockImplementation(() => {
       throw new Error("target normalizer exploded");
     });
 
@@ -645,7 +644,8 @@ describe("resolveDeliveryTarget", () => {
 
     expect(result.ok).toBe(true);
     expect(result.to).toBe("-100200300");
-    expect(result.threadId).toBeUndefined();
+    expect(result.threadId).toBe(77);
+    expect(normalizeTelegramTargetForDeliveryTest).not.toHaveBeenCalled();
   });
 
   it("drops a session Telegram topic threadId when a bare explicit target names a different chat", async () => {
