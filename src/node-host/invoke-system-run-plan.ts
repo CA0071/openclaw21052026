@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveStateDir } from "../config/paths.js";
+import { detectInterpreterInlineEvalArgv } from "../infra/command-analysis/inline-eval.js";
 import type {
   SystemRunApprovalFileOperand,
   SystemRunApprovalPlan,
@@ -145,12 +147,154 @@ const NODE_OPTIONS_WITH_FILE_VALUE = new Set([
 const RUBY_UNSAFE_APPROVAL_FLAGS = new Set(["-I", "-r", "--require"]);
 const PERL_UNSAFE_APPROVAL_FLAGS = new Set(["-I", "-M", "-m"]);
 
+type MaterializedInlineEvalCommand = {
+  argv: string[];
+  scriptPath: string;
+};
+
 function normalizeOptionFlag(token: string): string {
   return normalizeLowercaseStringOrEmpty(token.split("=", 1)[0]);
 }
 
 function readTrimmedArgToken(argv: readonly string[], index: number): string {
   return normalizeNullableString(argv[index]) ?? "";
+}
+
+function resolveInlineEvalScriptExtension(normalizedExecutable: string): string | null {
+  if (/^(?:python|python\d+(?:\.\d+)*|pypy|pypy\d*)$/.test(normalizedExecutable)) {
+    return ".py";
+  }
+  if (normalizedExecutable === "node" || normalizedExecutable === "nodejs") {
+    return ".js";
+  }
+  return null;
+}
+
+function resolveMaterializableInlineEvalCodeIndex(argv: string[], flag: string): number | null {
+  for (let idx = 1; idx < argv.length; idx += 1) {
+    const token = readTrimmedArgToken(argv, idx);
+    if (!token) {
+      continue;
+    }
+    if (token === "--") {
+      return null;
+    }
+    if (token === flag) {
+      return idx + 1 < argv.length ? idx + 1 : null;
+    }
+    if (!token.startsWith("-")) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function ensureUserPrivateDirectory(dir: string): { ok: true } | { ok: false; message: string } {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      return { ok: false, message: "SYSTEM_RUN_DENIED: inline-eval temp dir is unsafe" };
+    }
+    const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+    if (uid !== undefined && typeof stat.uid === "number" && stat.uid !== uid) {
+      return { ok: false, message: "SYSTEM_RUN_DENIED: inline-eval temp dir owner mismatch" };
+    }
+    if ((stat.mode & 0o077) !== 0) {
+      fs.chmodSync(dir, 0o700);
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, message: "SYSTEM_RUN_DENIED: unable to prepare inline-eval temp dir" };
+  }
+}
+
+function writeMaterializedInlineEvalScriptSync(params: {
+  normalizedExecutable: string;
+  flag: string;
+  code: string;
+  extension: string;
+}): { ok: true; scriptPath: string } | { ok: false; message: string } {
+  const tmpDir = path.join(resolveStateDir(), "tmp");
+  const tmp = ensureUserPrivateDirectory(tmpDir);
+  if (!tmp.ok) {
+    return tmp;
+  }
+  const inlineEvalDir = path.join(tmpDir, "inline-eval");
+  const dir = ensureUserPrivateDirectory(inlineEvalDir);
+  if (!dir.ok) {
+    return dir;
+  }
+
+  const digest = crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        version: 1,
+        interpreter: params.normalizedExecutable,
+        flag: params.flag,
+        extension: params.extension,
+        code: params.code,
+      }),
+    )
+    .digest("hex");
+  const scriptPath = path.join(inlineEvalDir, `${digest}${params.extension}`);
+  const tmpScriptPath = path.join(
+    inlineEvalDir,
+    `.${digest}.${process.pid}.${crypto.randomUUID()}.tmp`,
+  );
+  try {
+    fs.writeFileSync(tmpScriptPath, params.code, { flag: "wx", mode: 0o600 });
+    fs.chmodSync(tmpScriptPath, 0o600);
+    fs.renameSync(tmpScriptPath, scriptPath);
+    fs.chmodSync(scriptPath, 0o600);
+    return { ok: true, scriptPath };
+  } catch {
+    try {
+      fs.rmSync(tmpScriptPath, { force: true });
+    } catch {
+      // Best effort cleanup only.
+    }
+    return { ok: false, message: "SYSTEM_RUN_DENIED: unable to materialize inline-eval script" };
+  }
+}
+
+export function materializeInlineEvalForApprovalSync(
+  argv: string[],
+): { ok: true; command: MaterializedInlineEvalCommand | null } | { ok: false; message: string } {
+  if (process.platform === "win32") {
+    return { ok: true, command: null };
+  }
+  const hit = detectInterpreterInlineEvalArgv(argv);
+  if (!hit) {
+    return { ok: true, command: null };
+  }
+  const extension = resolveInlineEvalScriptExtension(hit.normalizedExecutable);
+  if (!extension || (hit.flag !== "-c" && hit.flag !== "-e" && hit.flag !== "--eval")) {
+    return { ok: true, command: null };
+  }
+  const codeIndex = resolveMaterializableInlineEvalCodeIndex(argv, hit.flag);
+  if (codeIndex === null) {
+    return { ok: true, command: null };
+  }
+  const code = argv[codeIndex] ?? "";
+  const materialized = writeMaterializedInlineEvalScriptSync({
+    normalizedExecutable: hit.normalizedExecutable,
+    flag: hit.flag,
+    code,
+    extension,
+  });
+  if (!materialized.ok) {
+    return materialized;
+  }
+  const flagIndex = codeIndex - 1;
+  return {
+    ok: true,
+    command: {
+      argv: [...argv.slice(0, flagIndex), materialized.scriptPath, ...argv.slice(codeIndex + 1)],
+      scriptPath: materialized.scriptPath,
+    },
+  };
 }
 
 const POSIX_SHELL_OPTIONS_WITH_VALUE = new Set([
@@ -1212,6 +1356,7 @@ export function hardenApprovedExecutionPaths(params: {
   argv: string[];
   shellCommand: string | null;
   cwd: string | undefined;
+  executablePinMode?: "realpath" | "resolved-path";
 }):
   | {
       ok: true;
@@ -1272,7 +1417,9 @@ export function hardenApprovedExecutionPaths(params: {
   }
 
   const pinnedExecutable =
-    resolution?.execution.resolvedRealPath ?? resolution?.execution.resolvedPath;
+    params.executablePinMode === "resolved-path"
+      ? resolution?.execution.resolvedPath
+      : (resolution?.execution.resolvedRealPath ?? resolution?.execution.resolvedPath);
   if (!pinnedExecutable) {
     return {
       ok: false,
@@ -1324,20 +1471,28 @@ export function buildSystemRunApprovalPlan(params: {
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
     };
   }
+  const materializedInlineEval = materializeInlineEvalForApprovalSync(command.argv);
+  if (!materializedInlineEval.ok) {
+    return { ok: false, message: materializedInlineEval.message };
+  }
+  const approvalArgv = materializedInlineEval.command?.argv ?? command.argv;
   const hardening = hardenApprovedExecutionPaths({
     approvedByAsk: true,
-    argv: command.argv,
+    argv: approvalArgv,
     shellCommand: command.shellPayload,
     cwd: normalizeNullableString(params.cwd) ?? undefined,
+    executablePinMode: materializedInlineEval.command !== null ? "resolved-path" : "realpath",
   });
   if (!hardening.ok) {
     return { ok: false, message: hardening.message };
   }
   const commandText = formatExecCommand(hardening.argv);
   const commandPreview =
-    command.previewText?.trim() && command.previewText.trim() !== commandText
-      ? command.previewText.trim()
-      : null;
+    materializedInlineEval.command !== null
+      ? command.commandText
+      : command.previewText?.trim() && command.previewText.trim() !== commandText
+        ? command.previewText.trim()
+        : null;
   const mutableFileOperand = resolveMutableFileOperandSnapshotSync({
     argv: hardening.argv,
     cwd: hardening.cwd,

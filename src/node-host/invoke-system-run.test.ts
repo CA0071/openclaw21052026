@@ -1213,6 +1213,49 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32")(
+    "dispatches approved inline eval through the materialized script without resolving venv symlinks",
+    async () => {
+      const tmp = createFixtureDir("openclaw-inline-eval-dispatch-");
+      const binDir = path.join(tmp, "venv", "bin");
+      const baseDir = path.join(tmp, "base", "bin");
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.mkdirSync(baseDir, { recursive: true });
+      const basePythonPath = createTempExecutable({ dir: baseDir, name: "python3" });
+      const pythonPath = path.join(binDir, "python3");
+      fs.symlinkSync(basePythonPath, pythonPath);
+
+      const command = [pythonPath, "-c", "import moviepy; print('video stack ok')"];
+      const prepared = buildSystemRunApprovalPlan({
+        command,
+        cwd: tmp,
+      });
+      expect(prepared.ok).toBe(true);
+      if (!prepared.ok) {
+        throw new Error("unreachable");
+      }
+      expect(prepared.plan.argv[0]).toBe(pythonPath);
+
+      const { runCommand, sendInvokeResult } = await runSystemInvoke({
+        preferMacAppExecHost: false,
+        command,
+        rawCommand: prepared.plan.commandPreview,
+        systemRunPlan: prepared.plan,
+        cwd: prepared.plan.cwd ?? tmp,
+        approved: true,
+        security: "full",
+        ask: "off",
+      });
+
+      expect(runCommand).toHaveBeenCalledTimes(1);
+      const argv = requireFirstRunCommandArgs(runCommand);
+      expect(argv[0]).toBe(pythonPath);
+      expect(fs.realpathSync(argv[0] ?? "")).toBe(basePythonPath);
+      expect(argv[1]).toBe(prepared.plan.argv[1]);
+      expectInvokeOk(sendInvokeResult);
+    },
+  );
+
   it("denies ./sh wrapper spoof in allowlist on-miss mode before execution", async () => {
     const marker = path.join(os.tmpdir(), `openclaw-wrapper-spoof-${process.pid}-${Date.now()}`);
     const runCommand = vi.fn(async () => {
