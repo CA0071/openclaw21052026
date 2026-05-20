@@ -10,6 +10,22 @@ import {
 } from "./exec-approval-forwarder.js";
 import type { ExecApprovalRequest } from "./exec-approvals.js";
 
+const { mockLogError } = vi.hoisted(() => ({ mockLogError: vi.fn() }));
+vi.mock("../logging/subsystem.js", () => ({
+  createSubsystemLogger: () => ({
+    subsystem: "gateway/exec-approvals",
+    isEnabled: () => false,
+    trace: vi.fn(),
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: mockLogError,
+    fatal: vi.fn(),
+    raw: vi.fn(),
+    child: vi.fn(),
+  }),
+}));
+
 const baseRequest = {
   id: "req-1",
   request: {
@@ -703,5 +719,142 @@ describe("exec approval forwarder", () => {
     });
 
     expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  describe("expiry ordering regression (#83106)", () => {
+    afterEach(() => {
+      mockLogError.mockClear();
+    });
+
+    it("keeps pending entry in map during expiry delivery so concurrent resolve finds it", async () => {
+      vi.useFakeTimers();
+
+      const deliver = vi.fn().mockResolvedValue([]);
+      const { forwarder } = createForwarder({ cfg: TARGETS_CFG, deliver });
+      await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
+      await flushPendingDelivery();
+
+      // Override deliver to intercept the expiry call and trigger handleResolved
+      // mid-delivery. With the fix, the pending entry is still in the map during
+      // delivery so handleResolved will find it and deliver a resolved notice.
+      deliver.mockClear();
+      deliver.mockImplementation(
+        async (deliveryParams: { payloads?: Array<{ text?: string }> }) => {
+          const text = deliveryParams.payloads?.[0]?.text ?? "";
+          if (text.includes("expired")) {
+            await forwarder.handleResolved({
+              id: baseRequest.id,
+              decision: "allow-once",
+              resolvedBy: "slack:U123",
+              ts: 7000,
+            });
+          }
+          return [];
+        },
+      );
+
+      await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
+      // The nested async chain (expiry -> deliver mock -> handleResolved ->
+      // inner deliverToTargets -> inner deliver) needs extra microtask ticks
+      // beyond a single flushPendingDelivery call.
+      for (let i = 0; i < 5; i += 1) {
+        await flushPendingDelivery();
+      }
+
+      // With the fix (delete after delivery):
+      //   expiry delivery starts -> mock calls handleResolved -> entry found ->
+      //   resolved notice delivered.  Total: 2 calls (expiry + resolved).
+      // Without the fix (delete before delivery):
+      //   pending.delete first -> expiry delivery -> mock calls handleResolved ->
+      //   entry already gone -> no resolved delivery.  Total: 1 call.
+      expect(deliver).toHaveBeenCalledTimes(2);
+    });
+
+    it("deletes pending entry after successful expiry delivery", async () => {
+      vi.useFakeTimers();
+      const { deliver, forwarder } = createForwarder({ cfg: TARGETS_CFG });
+
+      await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
+      await flushPendingDelivery();
+      deliver.mockClear();
+
+      // Trigger expiry
+      await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
+      await flushPendingDelivery();
+
+      expect(deliver).toHaveBeenCalledTimes(1);
+      const expiryText =
+        (deliver.mock.calls[0]?.[0] as { payloads?: Array<{ text?: string }> }).payloads?.[0]
+          ?.text ?? "";
+      expect(expiryText).toContain("expired");
+
+      // After expiry, the pending entry should be cleaned up.
+      // handleResolved without a request field cannot re-resolve targets.
+      deliver.mockClear();
+      await forwarder.handleResolved({
+        id: baseRequest.id,
+        decision: "allow-once",
+        resolvedBy: "slack:U123",
+        ts: 7000,
+      });
+      expect(deliver).not.toHaveBeenCalled();
+    });
+
+    it("cleans up pending entry when per-target expiry delivery fails", async () => {
+      vi.useFakeTimers();
+      let callCount = 0;
+      const deliver = vi.fn().mockImplementation(async () => {
+        callCount += 1;
+        if (callCount === 2) {
+          return { status: "failed", error: new Error("network error") };
+        }
+        return [];
+      });
+
+      const { forwarder } = createForwarder({ cfg: TARGETS_CFG, deliver });
+      await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
+      await flushPendingDelivery();
+
+      // Trigger expiry — per-target delivery will return a failure status
+      await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
+      await flushPendingDelivery();
+
+      // deliverToTargets catches the per-target failure internally and still
+      // resolves, so pending.delete runs normally. Verify cleanup by
+      // confirming handleResolved finds no pending entry.
+      deliver.mockClear();
+      await forwarder.handleResolved({
+        id: baseRequest.id,
+        decision: "allow-once",
+        resolvedBy: "slack:U123",
+        ts: 7000,
+      });
+      expect(deliver).not.toHaveBeenCalled();
+    });
+
+    it("logs error with target info when per-target expiry delivery fails", async () => {
+      vi.useFakeTimers();
+      let callCount = 0;
+      const deliver = vi.fn().mockImplementation(async () => {
+        callCount += 1;
+        if (callCount === 2) {
+          throw new Error("network error");
+        }
+        return [];
+      });
+
+      const { forwarder } = createForwarder({ cfg: TARGETS_CFG, deliver });
+      await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
+      await flushPendingDelivery();
+
+      mockLogError.mockClear();
+
+      // Trigger expiry — deliver will throw on the expiry call
+      await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
+      await flushPendingDelivery();
+
+      expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining("failed to deliver"));
+      expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining("network error"));
+    });
   });
 });
