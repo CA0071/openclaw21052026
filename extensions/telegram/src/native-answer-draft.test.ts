@@ -371,4 +371,111 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     await stream.materialize?.();
     expect(stream.isActive?.()).toBe(false);
   });
+
+  it("materialize sends full text to sendMessage even when draft was truncated to 4096", async () => {
+    const { api, sendMessage, sendMessageDraft } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    const longText = "x".repeat(5000);
+    stream.update(longText);
+    await stream.flush();
+
+    const draftText = sendMessageDraft.mock.calls[0][2];
+    expect(draftText.length).toBe(4096);
+
+    await stream.materialize?.();
+    const finalText = sendMessage.mock.calls[0][1];
+    expect(finalText.length).toBe(5000);
+    expect(stream.messageId()).toBe(42);
+  });
+
+  it("materialize with renderText sends full rendered text even when draft was truncated", async () => {
+    const { api, sendMessage, sendMessageDraft } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+      renderText: (text) => ({ text: `<b>${text}</b>`, parseMode: "HTML" as const }),
+    })!;
+
+    const longText = "y".repeat(5000);
+    stream.update(longText);
+    await stream.flush();
+
+    const draftText = sendMessageDraft.mock.calls[0][2];
+    expect(draftText.length).toBe(4096);
+
+    await stream.materialize?.();
+    const finalText = sendMessage.mock.calls[0][1];
+    expect(finalText).toBe(`<b>${longText}</b>`);
+    expect(finalText.length).toBe(5007);
+  });
+
+  it("draft error mid-stream does not prevent materialize from persisting via sendMessage", async () => {
+    let draftCallCount = 0;
+    const sendMessageDraft = vi.fn(async () => {
+      draftCallCount++;
+      if (draftCallCount > 1) {
+        throw new Error("Bad Request: draft expired");
+      }
+    });
+    const sendMessage = vi.fn(async () => ({ message_id: 99 }));
+    const warn = vi.fn();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: { sendMessageDraft, sendMessage } as never,
+      chatId: 123,
+      warn,
+    })!;
+
+    stream.update("First chunk");
+    await stream.flush();
+    expect(sendMessageDraft).toHaveBeenCalledTimes(1);
+    expect(stream.previewRevision?.()).toBe(1);
+
+    stream.update("First chunk plus more text after expiry");
+    await stream.flush();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("native answer draft failed"));
+    expect(stream.isActive?.()).toBe(false);
+
+    const messageId = await stream.materialize?.();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage).toHaveBeenCalledWith(
+      123,
+      "First chunk plus more text after expiry",
+      undefined,
+    );
+    expect(messageId).toBe(99);
+  });
+
+  it("sendMayHaveLanded is false and messageId undefined when sendMessage rejects on materialize after draft expiry", async () => {
+    let draftCallCount = 0;
+    const sendMessageDraft = vi.fn(async () => {
+      draftCallCount++;
+      if (draftCallCount > 1) {
+        throw new Error("Bad Request: draft expired");
+      }
+    });
+    const sendMessage = vi.fn(async () => {
+      throw Object.assign(new Error("403: Forbidden: bot was blocked by the user"), {
+        error_code: 403,
+      });
+    });
+    const warn = vi.fn();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: { sendMessageDraft, sendMessage } as never,
+      chatId: 123,
+      warn,
+    })!;
+
+    stream.update("Text before expiry");
+    await stream.flush();
+    stream.update("Text after expiry triggers error");
+    await stream.flush();
+
+    await stream.materialize?.();
+    expect(stream.messageId()).toBeUndefined();
+    expect(stream.sendMayHaveLanded?.()).toBe(false);
+  });
 });
