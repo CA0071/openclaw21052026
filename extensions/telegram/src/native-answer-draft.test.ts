@@ -256,8 +256,51 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     await stream.stop();
     expect(sendMessage).toHaveBeenCalledWith(
       123,
-      "bold",
+      "<b>bold</b>",
       expect.objectContaining({ parse_mode: "HTML" }),
     );
+  });
+
+  it("sendMayHaveLanded returns false after definitive sendMessage rejection", async () => {
+    const sendMessageDraft = vi.fn(
+      async (_chatId: unknown, _draftId: number, _text: string, _params?: unknown) => {},
+    );
+    const sendMessage = vi.fn(async () => {
+      throw Object.assign(new Error("400: Bad Request: chat not found"), { error_code: 400 });
+    });
+    const warn = vi.fn();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: { sendMessageDraft, sendMessage } as never,
+      chatId: 123,
+      warn,
+    })!;
+
+    stream.update("Text for failed final");
+    await stream.stop();
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("final sendMessage failed"));
+    expect(stream.sendMayHaveLanded?.()).toBe(false);
+    expect(stream.messageId()).toBeUndefined();
+  });
+
+  it("sendMayHaveLanded returns true after ambiguous network failure", async () => {
+    const sendMessageDraft = vi.fn(
+      async (_chatId: unknown, _draftId: number, _text: string, _params?: unknown) => {},
+    );
+    const sendMessage = vi.fn(async () => {
+      throw new Error("ETIMEDOUT");
+    });
+    const warn = vi.fn();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: { sendMessageDraft, sendMessage } as never,
+      chatId: 123,
+      warn,
+    })!;
+
+    stream.update("Text for ambiguous final");
+    await stream.stop();
+
+    expect(stream.sendMayHaveLanded?.()).toBe(true);
+    expect(stream.messageId()).toBeUndefined();
   });
 });

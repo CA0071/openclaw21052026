@@ -8,6 +8,7 @@ import {
   normalizeDraftText,
   resolveSendMessageDraftApi,
 } from "./native-draft-api.js";
+import { isSafeToRetrySendError, isTelegramClientRejection } from "./network-errors.js";
 import { normalizeTelegramReplyToMessageId } from "./outbound-params.js";
 
 const DEFAULT_THROTTLE_MS = 1000;
@@ -145,6 +146,9 @@ export function createNativeTelegramAnswerDraftStream(params: {
       lastDeliveredText = text;
       return true;
     } catch (err) {
+      if (isSafeToRetrySendError(err) || isTelegramClientRejection(err)) {
+        messageSendAttempted = false;
+      }
       params.warn?.(
         `telegram native answer draft final sendMessage failed: ${formatErrorMessage(err)}`,
       );
@@ -163,7 +167,7 @@ export function createNativeTelegramAnswerDraftStream(params: {
     await controls.stop();
     if (typeof streamMessageId !== "number" && pendingFullText) {
       const rendered = params.renderText?.(pendingFullText) ?? { text: pendingFullText };
-      await materializeFinalMessage(pendingFullText, rendered.parseMode);
+      await materializeFinalMessage(rendered.text, rendered.parseMode);
     }
   };
 
