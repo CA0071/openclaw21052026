@@ -8,7 +8,6 @@ const handleChatEventMock = vi.fn(() => "idle");
 const handleSessionOperationEventMock = vi.fn();
 
 vi.mock("./app-chat.ts", () => ({
-  CHAT_SESSIONS_ACTIVE_MINUTES: 10,
   CHAT_SESSIONS_REFRESH_LIMIT: 25,
   clearPendingQueueItemsForRun: vi.fn(),
   flushChatQueueForEvent: vi.fn(),
@@ -154,7 +153,7 @@ describe("handleGatewayEvent sessions.changed", () => {
     });
 
     expect(loadSessionsMock).toHaveBeenCalledWith(host, {
-      activeMinutes: 10,
+      activeMinutes: 0,
       agentId: "ops",
       limit: 25,
     });
@@ -392,7 +391,7 @@ describe("handleGatewayEvent session.message", () => {
 
     expect(loadChatHistoryMock).not.toHaveBeenCalled();
     expect(loadSessionsMock).toHaveBeenCalledWith(host, {
-      activeMinutes: 10,
+      activeMinutes: 0,
       agentId: "qa",
       limit: 25,
     });
