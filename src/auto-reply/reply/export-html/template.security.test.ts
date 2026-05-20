@@ -494,6 +494,63 @@ describe("export html security hardening", () => {
     );
   });
 
+  it("escapes entry.id in element id and data-entry-id attributes", async () => {
+    const xssId = `'" onmouseover="alert(1)" data-x="`;
+    const session: SessionData = {
+      header: { id: "session-xss-id", timestamp: now() },
+      entries: [
+        {
+          id: xssId,
+          parentId: null,
+          timestamp: now(),
+          type: "message",
+          message: { role: "user", content: "hello" },
+        },
+        {
+          id: "safe-child",
+          parentId: xssId,
+          timestamp: now(),
+          type: "message",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "world" }],
+          },
+        },
+      ],
+      leafId: "safe-child",
+      systemPrompt: "",
+      tools: [],
+    };
+
+    const { document } = await renderTemplate(session);
+    const messages = requireElement(document.getElementById("messages"), "messages root missing");
+
+    // Core XSS prevention: the payload must NOT break out into a separate attribute
+    expect(messages.querySelector("[onmouseover]")).toBeNull();
+
+    // The copy-link button must exist with the payload safely contained
+    const copyBtn = requireElement(
+      messages.querySelector(".copy-link-btn"),
+      "copy-link button missing",
+    );
+    // data-entry-id must be present as a proper attribute (not broken out)
+    expect(copyBtn.hasAttribute("data-entry-id")).toBe(true);
+    // No stray attributes from the payload
+    expect(copyBtn.hasAttribute("onmouseover")).toBe(false);
+    expect(copyBtn.hasAttribute("data-x")).toBe(false);
+
+    // The user message element must not have attribute breakout either
+    const userMsg = requireElement(
+      messages.querySelector(".user-message"),
+      "user message element missing",
+    );
+    expect(userMsg.getAttribute("onmouseover")).toBeNull();
+    expect(userMsg.getAttribute("data-x")).toBeNull();
+    // The element id must start with entry- (the payload is contained within)
+    const elementId = userMsg.getAttribute("id") ?? "";
+    expect(elementId.startsWith("entry-")).toBe(true);
+  });
+
   it("escapes markdown data-image attributes", async () => {
     const dataImage = "data:image/png;base64,AAAA";
     const session: SessionData = {
