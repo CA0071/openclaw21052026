@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { OpenClawConfig } from "../config/types.js";
 import type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
+import {
+  buildRealtimeVoiceAgentControlSpeechMessage,
+  controlRealtimeVoiceAgentRun,
+  shouldAutoControlRealtimeVoiceAgentText,
+  type RealtimeVoiceAgentControlResult,
+} from "../talk/agent-run-control.js";
 import { recordTalkObservabilityEvent } from "../talk/observability.js";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
@@ -51,6 +57,7 @@ type TalkRealtimeRelayEventPayload =
       args: unknown;
     }
   | { relaySessionId: string; type: "toolResult"; callId: string }
+  | { relaySessionId: string; type: "toolProgress"; result: RealtimeVoiceAgentControlResult }
   | { relaySessionId: string; type: "error"; message: string }
   | { relaySessionId: string; type: "close"; reason: "completed" | "error" };
 
@@ -62,9 +69,11 @@ type RelaySession = {
   context: GatewayRequestContext;
   bridge: RealtimeVoiceBridgeSession;
   talk: TalkSessionController;
+  sessionKey?: string;
   expiresAtMs: number;
   cleanupTimer: ReturnType<typeof setTimeout>;
   activeAgentRuns: Map<string, string>;
+  activeAgentToolCalls: Map<string, string>;
 };
 
 type CreateTalkRealtimeRelaySessionParams = {
@@ -76,6 +85,7 @@ type CreateTalkRealtimeRelaySessionParams = {
   instructions: string;
   tools: RealtimeVoiceTool[];
   model?: string;
+  sessionKey?: string;
   voice?: string;
 };
 
@@ -110,6 +120,49 @@ function abortRelayAgentRuns(session: RelaySession, reason: string): void {
       sessionKey,
       stopReason: reason,
     });
+  }
+  session.activeAgentRuns.clear();
+  session.activeAgentToolCalls.clear();
+}
+
+function pruneInactiveRelayAgentRuns(session: RelaySession): number {
+  for (const runId of session.activeAgentRuns.keys()) {
+    if (!session.context.chatAbortControllers.has(runId)) {
+      session.activeAgentRuns.delete(runId);
+    }
+  }
+  for (const [callId, runId] of session.activeAgentToolCalls) {
+    if (!session.activeAgentRuns.has(runId)) {
+      session.activeAgentToolCalls.delete(callId);
+    }
+  }
+  return session.activeAgentRuns.size;
+}
+
+function submitRelayAgentControlProviderResults(
+  session: RelaySession,
+  result: RealtimeVoiceAgentControlResult,
+  turnId: string,
+): void {
+  if (result.mode !== "cancel" || !result.ok || !result.providerResult) {
+    return;
+  }
+  const activeCallIds = [...session.activeAgentToolCalls.keys()];
+  for (const callId of activeCallIds) {
+    session.bridge.submitToolResult(callId, result.providerResult, { suppressResponse: true });
+    broadcastToOwner(session.context, session.connId, {
+      relaySessionId: session.id,
+      type: "toolResult",
+      callId,
+      talkEvent: session.talk.emit({
+        type: "tool.result",
+        callId,
+        turnId,
+        payload: { result: result.providerResult },
+        final: true,
+      }),
+    });
+    session.activeAgentToolCalls.delete(callId);
   }
   session.activeAgentRuns.clear();
 }
@@ -256,6 +309,35 @@ export function createTalkRealtimeRelaySession(
         },
       );
       if (role === "user" && final && text.trim()) {
+        if (
+          relay &&
+          pruneInactiveRelayAgentRuns(relay) > 0 &&
+          shouldAutoControlRealtimeVoiceAgentText(text)
+        ) {
+          void steerTalkRealtimeRelayAgentRun({
+            relaySessionId,
+            connId: params.connId,
+            text: text.trim(),
+          })
+            .then((result) => {
+              if (result.speak && !result.suppress && result.message.trim()) {
+                bridgeSession?.sendUserMessage(
+                  buildRealtimeVoiceAgentControlSpeechMessage(result.message),
+                );
+              }
+            })
+            .catch((error: unknown) => {
+              emit(
+                { relaySessionId, type: "error", message: formatError(error) },
+                {
+                  type: "session.error",
+                  payload: { message: formatError(error) },
+                  final: true,
+                },
+              );
+            });
+          return;
+        }
         bridgeSession?.sendUserMessage(text.trim());
       }
     },
@@ -308,6 +390,7 @@ export function createTalkRealtimeRelaySession(
     context: params.context,
     bridge,
     talk,
+    sessionKey: params.sessionKey?.trim() || undefined,
     expiresAtMs,
     cleanupTimer: setTimeout(() => {
       const active = relaySessions.get(relaySessionId);
@@ -316,6 +399,7 @@ export function createTalkRealtimeRelaySession(
       }
     }, RELAY_SESSION_TTL_MS),
     activeAgentRuns: new Map(),
+    activeAgentToolCalls: new Map(),
   };
   relay.cleanupTimer.unref?.();
   relaySessions.set(relaySessionId, relay);
@@ -406,6 +490,13 @@ export function submitTalkRealtimeRelayToolResult(params: {
   session.bridge.submitToolResult(params.callId, params.result, params.options);
   const turnId = ensureRelayTurn(session);
   const final = params.options?.willContinue !== true;
+  if (final) {
+    const runId = session.activeAgentToolCalls.get(params.callId);
+    if (runId) {
+      session.activeAgentRuns.delete(runId);
+      session.activeAgentToolCalls.delete(params.callId);
+    }
+  }
   broadcastToOwner(session.context, session.connId, {
     relaySessionId: session.id,
     type: "toolResult",
@@ -425,9 +516,54 @@ export function registerTalkRealtimeRelayAgentRun(params: {
   connId: string;
   sessionKey: string;
   runId: string;
+  callId?: string;
 }): void {
   const session = getRelaySession(params.relaySessionId, params.connId);
   session.activeAgentRuns.set(params.runId, params.sessionKey);
+  if (params.callId?.trim()) {
+    session.activeAgentToolCalls.set(params.callId.trim(), params.runId);
+  }
+  if (!session.sessionKey) {
+    session.sessionKey = params.sessionKey;
+  }
+}
+
+export async function steerTalkRealtimeRelayAgentRun(params: {
+  relaySessionId: string;
+  connId: string;
+  sessionKey?: string;
+  text: string;
+  mode?: string;
+}): Promise<RealtimeVoiceAgentControlResult> {
+  const session = getRelaySession(params.relaySessionId, params.connId);
+  const sessionKey = params.sessionKey?.trim() || session.sessionKey;
+  if (!sessionKey) {
+    throw new Error("Realtime relay steering requires a session key");
+  }
+  const result = await controlRealtimeVoiceAgentRun({
+    sessionKey,
+    text: params.text,
+    mode: params.mode,
+    recentEvents: session.talk.recentEvents,
+  });
+  const turnId = ensureRelayTurn(session);
+  broadcastToOwner(session.context, session.connId, {
+    relaySessionId: session.id,
+    type: "toolProgress",
+    result,
+    talkEvent: session.talk.emit({
+      type: "tool.progress",
+      turnId,
+      payload: {
+        name: "openclaw_agent_control",
+        phase: result.mode,
+        result,
+      },
+      final: result.mode === "cancel" || result.mode === "status",
+    }),
+  });
+  submitRelayAgentControlProviderResults(session, result, turnId);
+  return result;
 }
 
 export function cancelTalkRealtimeRelayTurn(params: {
