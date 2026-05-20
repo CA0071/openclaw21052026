@@ -20,7 +20,13 @@ const CODEX_ACP_PACKAGE = "@zed-industries/codex-acp";
 const CODEX_ACP_BIN = "codex-acp";
 const CLAUDE_ACP_PACKAGE = "@agentclientprotocol/claude-agent-acp";
 const CLAUDE_ACP_BIN = "claude-agent-acp";
+const GEMINI_ACP_BIN = "gemini";
+const GEMINI_ACP_ARG = "--acp";
+const GEMINI_LEGACY_ACP_ARG = "--experimental-acp";
+const GEMINI_STABLE_ACP_MIN_VERSION = [0, 33, 0] as const;
+const GEMINI_ACP_ARGS = [GEMINI_ACP_ARG];
 const RUN_CONFIGURED_COMMAND_SENTINEL = "--openclaw-run-configured";
+const OPENCLAW_ACPX_PRESERVE_GEMINI_AUTH_ENV = "OPENCLAW_ACPX_PRESERVE_GEMINI_AUTH_ENV";
 const requireFromHere = createRequire(import.meta.url);
 
 type PackageManifest = {
@@ -28,6 +34,29 @@ type PackageManifest = {
   bin?: unknown;
   dependencies?: Record<string, unknown>;
 };
+
+type BuiltInAcpHarnessMetadata = {
+  displayName: string;
+  stripEnvVars?: string[];
+  preserveStrippedEnvVarsFlag?: string;
+};
+
+const BUILT_IN_ACP_HARNESS_METADATA = {
+  claude: {
+    displayName: "Claude",
+    stripEnvVars: ["ANTHROPIC_API_KEY"],
+  },
+  gemini: {
+    displayName: "Gemini",
+    stripEnvVars: [
+      "GEMINI_API_KEY",
+      "GOOGLE_API_KEY",
+      "GOOGLE_GENAI_USE_GCA",
+      "GOOGLE_GENAI_USE_VERTEXAI",
+    ],
+    preserveStrippedEnvVarsFlag: OPENCLAW_ACPX_PRESERVE_GEMINI_AUTH_ENV,
+  },
+} satisfies Record<string, BuiltInAcpHarnessMetadata>;
 
 function readSelfManifest(): PackageManifest {
   const manifestPath = path.join(resolveAcpxPluginRoot(import.meta.url), "package.json");
@@ -271,17 +300,47 @@ function renderDiagnosticRedactionRuleSpecs(): string {
 
 function buildAdapterWrapperScript(params: {
   displayName: string;
-  packageSpec: string;
+  packageSpec?: string;
   binName: string;
   installedBinPath?: string;
+  defaultCommand?: string;
+  defaultArgs?: string[];
   envSetup: string;
   stderrLogFileNamePrefix?: string;
+  stripEnvVars?: string[];
+  preserveStrippedEnvVarsFlag?: string;
+  postCommandSetupScript?: string;
 }): string {
   return `#!/usr/bin/env node
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+
+const providerEnvVarsToStrip = new Set([
+  ${(params.stripEnvVars ?? []).map(quoteCommandPart).join(",\n  ")}
+]);
+const preserveStrippedEnvVarsFlag = ${params.preserveStrippedEnvVarsFlag ? quoteCommandPart(params.preserveStrippedEnvVarsFlag) : "undefined"};
+
+function isTruthyEnvFlag(value) {
+  return /^(?:1|true|yes|on)$/i.test(String(value ?? "").trim());
+}
+
+function createChildEnv(sourceEnv) {
+  const childEnv = { ...sourceEnv };
+  const preserveStrippedEnvVars = preserveStrippedEnvVarsFlag
+    ? isTruthyEnvFlag(sourceEnv[preserveStrippedEnvVarsFlag])
+    : false;
+  if (preserveStrippedEnvVarsFlag) {
+    delete childEnv[preserveStrippedEnvVarsFlag];
+  }
+  if (!preserveStrippedEnvVars) {
+    for (const name of providerEnvVarsToStrip) {
+      delete childEnv[name];
+    }
+  }
+  return childEnv;
+}
 
 ${params.envSetup}
 const stderrLogFileNamePrefix = ${params.stderrLogFileNamePrefix ? JSON.stringify(params.stderrLogFileNamePrefix) : "undefined"};
@@ -458,16 +517,19 @@ let defaultArgs;
 if (installedBinPath) {
   defaultCommand = process.execPath;
   defaultArgs = [installedBinPath];
-} else if (npmCliPath) {
+} else if (${params.packageSpec ? "true" : "false"} && npmCliPath) {
   defaultCommand = process.execPath;
-  defaultArgs = [npmCliPath, "exec", "--yes", "--package", "${params.packageSpec}", "--", "${params.binName}"];
-} else {
+  defaultArgs = [npmCliPath, "exec", "--yes", "--package", "${params.packageSpec ?? ""}", "--", "${params.binName}"];
+} else if (${params.packageSpec ? "true" : "false"}) {
   defaultCommand = process.platform === "win32" ? "npx.cmd" : "npx";
-  defaultArgs = ["--yes", "--package", "${params.packageSpec}", "--", "${params.binName}"];
+  defaultArgs = ["--yes", "--package", "${params.packageSpec ?? ""}", "--", "${params.binName}"];
+} else {
+  defaultCommand = ${params.defaultCommand ? quoteCommandPart(params.defaultCommand) : quoteCommandPart(params.binName)};
+  defaultArgs = [${(params.defaultArgs ?? []).map(quoteCommandPart).join(", ")}];
 }
 const command =
   configuredArgs[0] === "${RUN_CONFIGURED_COMMAND_SENTINEL}" ? configuredArgs[1] : defaultCommand;
-const args =
+let args =
   configuredArgs[0] === "${RUN_CONFIGURED_COMMAND_SENTINEL}"
     ? configuredArgs.slice(2)
     : [...defaultArgs, ...configuredArgs];
@@ -477,6 +539,7 @@ if (!command) {
   process.exit(1);
 }
 
+${params.postCommandSetupScript ?? ""}
 const child = spawn(command, args, {
   detached: process.platform !== "win32",
   env,
@@ -579,7 +642,7 @@ function buildCodexAcpWrapperScript(installedBinPath?: string): string {
     stderrLogFileNamePrefix: "codex-acp-wrapper.stderr",
     envSetup: `const codexHome = fileURLToPath(new URL("./codex-home/", import.meta.url));
 const env = {
-  ...process.env,
+  ...createChildEnv(process.env),
   CODEX_HOME: codexHome,
 };`,
   });
@@ -592,9 +655,77 @@ function buildClaudeAcpWrapperScript(installedBinPath?: string): string {
     packageSpec: `${CLAUDE_ACP_PACKAGE}@${CLAUDE_ACP_PACKAGE_VERSION}`,
     binName: CLAUDE_ACP_BIN,
     installedBinPath,
-    envSetup: `const env = {
-  ...process.env,
-};`,
+    envSetup: `const env = createChildEnv(process.env);`,
+    stripEnvVars: BUILT_IN_ACP_HARNESS_METADATA.claude.stripEnvVars,
+  });
+}
+
+function buildGeminiAcpFlagCompatibilityScript(): string {
+  return `
+const geminiStableAcpArg = ${quoteCommandPart(GEMINI_ACP_ARG)};
+const geminiLegacyAcpArg = ${quoteCommandPart(GEMINI_LEGACY_ACP_ARG)};
+const geminiStableAcpMinVersion = ${JSON.stringify(GEMINI_STABLE_ACP_MIN_VERSION)};
+
+function parseGeminiCliVersion(text) {
+  const match = String(text ?? "").match(/(?:^|\\D)(\\d+)\\.(\\d+)\\.(\\d+)(?:[-+][0-9A-Za-z.-]+)?(?:$|\\D)/);
+  if (!match) {
+    return undefined;
+  }
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function compareSemverTuple(left, right) {
+  for (let index = 0; index < 3; index += 1) {
+    const delta = left[index] - right[index];
+    if (delta !== 0) {
+      return delta;
+    }
+  }
+  return 0;
+}
+
+function shouldUseLegacyGeminiAcpArg() {
+  try {
+    const result = spawnSync(command, ["--version"], {
+      env,
+      encoding: "utf8",
+      timeout: 3_000,
+      windowsHide: true,
+    });
+    const versionText = [result.stdout, result.stderr].filter(Boolean).join("\\n");
+    const version = parseGeminiCliVersion(versionText);
+    return version ? compareSemverTuple(version, geminiStableAcpMinVersion) < 0 : false;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeGeminiAcpArgs(argsToNormalize) {
+  if (!argsToNormalize.includes(geminiStableAcpArg)) {
+    return argsToNormalize;
+  }
+  if (!shouldUseLegacyGeminiAcpArg()) {
+    return argsToNormalize;
+  }
+  return argsToNormalize.map((arg) =>
+    arg === geminiStableAcpArg ? geminiLegacyAcpArg : arg,
+  );
+}
+
+args = normalizeGeminiAcpArgs(args);
+`;
+}
+
+function buildGeminiAcpWrapperScript(): string {
+  return buildAdapterWrapperScript({
+    displayName: BUILT_IN_ACP_HARNESS_METADATA.gemini.displayName,
+    binName: GEMINI_ACP_BIN,
+    defaultCommand: GEMINI_ACP_BIN,
+    defaultArgs: GEMINI_ACP_ARGS,
+    envSetup: `const env = createChildEnv(process.env);`,
+    stripEnvVars: BUILT_IN_ACP_HARNESS_METADATA.gemini.stripEnvVars,
+    preserveStrippedEnvVarsFlag: BUILT_IN_ACP_HARNESS_METADATA.gemini.preserveStrippedEnvVarsFlag,
+    postCommandSetupScript: buildGeminiAcpFlagCompatibilityScript(),
   });
 }
 
@@ -654,6 +785,16 @@ async function writeClaudeAcpWrapper(baseDir: string, installedBinPath?: string)
   await fs.mkdir(baseDir, { recursive: true });
   const wrapperPath = path.join(baseDir, "claude-agent-acp-wrapper.mjs");
   await fs.writeFile(wrapperPath, buildClaudeAcpWrapperScript(installedBinPath), {
+    encoding: "utf8",
+  });
+  await makeGeneratedWrapperExecutableIfPossible(wrapperPath);
+  return wrapperPath;
+}
+
+async function writeGeminiAcpWrapper(baseDir: string): Promise<string> {
+  await fs.mkdir(baseDir, { recursive: true });
+  const wrapperPath = path.join(baseDir, "gemini-acp-wrapper.mjs");
+  await fs.writeFile(wrapperPath, buildGeminiAcpWrapperScript(), {
     encoding: "utf8",
   });
   await makeGeneratedWrapperExecutableIfPossible(wrapperPath);
@@ -745,6 +886,30 @@ function buildClaudeAcpWrapperCommand(wrapperPath: string, configuredCommand?: s
   return configuredCommand?.trim() || buildWrapperCommand(wrapperPath);
 }
 
+function buildDirectAcpWrapperCommand(params: {
+  wrapperPath: string;
+  configuredCommand?: string;
+  binName: string;
+}): string {
+  const trimmed = params.configuredCommand?.trim();
+  if (!trimmed) {
+    return buildWrapperCommand(params.wrapperPath);
+  }
+  const parts = splitCommandParts(trimmed);
+  if (isAcpBinName(parts[0] ?? "", params.binName)) {
+    return buildWrapperCommand(params.wrapperPath, parts.slice(1));
+  }
+  return trimmed;
+}
+
+function buildGeminiAcpWrapperCommand(wrapperPath: string, configuredCommand?: string): string {
+  return buildDirectAcpWrapperCommand({
+    wrapperPath,
+    configuredCommand,
+    binName: GEMINI_ACP_BIN,
+  });
+}
+
 export async function prepareAcpxCodexAuthConfig(params: {
   pluginConfig: ResolvedAcpxPluginConfig;
   stateDir: string;
@@ -766,8 +931,10 @@ export async function prepareAcpxCodexAuthConfig(params: {
   )();
   const wrapperPath = await writeCodexAcpWrapper(codexBaseDir, installedCodexBinPath);
   const claudeWrapperPath = await writeClaudeAcpWrapper(codexBaseDir, installedClaudeBinPath);
+  const geminiWrapperPath = await writeGeminiAcpWrapper(codexBaseDir);
   const configuredCodexCommand = params.pluginConfig.agents.codex;
   const configuredClaudeCommand = params.pluginConfig.agents.claude;
+  const configuredGeminiCommand = params.pluginConfig.agents.gemini;
 
   return {
     ...params.pluginConfig,
@@ -775,6 +942,7 @@ export async function prepareAcpxCodexAuthConfig(params: {
       ...params.pluginConfig.agents,
       codex: buildCodexAcpWrapperCommand(wrapperPath, configuredCodexCommand),
       claude: buildClaudeAcpWrapperCommand(claudeWrapperPath, configuredClaudeCommand),
+      gemini: buildGeminiAcpWrapperCommand(geminiWrapperPath, configuredGeminiCommand),
     },
   };
 }
