@@ -1,17 +1,75 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
-import "./test-helpers/pi-coding-agent-token-mock.js";
+
+const compactionMocks = vi.hoisted(() => {
+  function readText(value: unknown): string {
+    if (typeof value === "string") return value;
+    if (Array.isArray(value)) return value.map(readText).join("");
+    if (value && typeof value === "object") {
+      const record = value as { text?: unknown; content?: unknown; arguments?: unknown };
+      return `${readText(record.text)}${readText(record.content)}${readText(record.arguments)}`;
+    }
+    return "";
+  }
+  return {
+    estimateTokens: vi.fn((message: unknown) =>
+      Math.max(1, Math.ceil(readText(message).length / 4)),
+    ),
+    generateSummary: vi.fn(),
+    logWarn: vi.fn(),
+  };
+});
+
+vi.mock("@earendil-works/pi-coding-agent", async () => {
+  const actual = await vi.importActual<typeof import("@earendil-works/pi-coding-agent")>(
+    "@earendil-works/pi-coding-agent",
+  );
+  return {
+    ...actual,
+    estimateTokens: compactionMocks.estimateTokens,
+    generateSummary: compactionMocks.generateSummary,
+  };
+});
+
+vi.mock("../logging/subsystem.js", () => ({
+  createSubsystemLogger: () => ({
+    info: vi.fn(),
+    warn: compactionMocks.logWarn,
+    error: vi.fn(),
+    debug: vi.fn(),
+    trace: vi.fn(),
+    raw: vi.fn(),
+    child: vi.fn().mockReturnThis(),
+  }),
+}));
+
+// Mock retryAsync to bypass retry delays while preserving the single-call semantic.
+// summarizeChunks wraps generateSummary in retryAsync with 500-5000 ms delays;
+// eliminating them keeps tests fast without altering the catch-block behavior under test.
+vi.mock("../infra/retry.js", async () => {
+  const actual = await vi.importActual<typeof import("../infra/retry.js")>("../infra/retry.js");
+  return {
+    ...actual,
+    retryAsync: async <T>(fn: () => Promise<T>) => fn(),
+  };
+});
 
 let estimateMessagesTokens: typeof import("./compaction.js").estimateMessagesTokens;
 let pruneHistoryForContextShare: typeof import("./compaction.js").pruneHistoryForContextShare;
 let splitMessagesByTokenShare: typeof import("./compaction.js").splitMessagesByTokenShare;
+let summarizeWithFallback: typeof import("./compaction.js").summarizeWithFallback;
 
 beforeAll(async () => {
   vi.resetModules();
-  ({ estimateMessagesTokens, pruneHistoryForContextShare, splitMessagesByTokenShare } =
-    await import("./compaction.js"));
+  ({
+    estimateMessagesTokens,
+    pruneHistoryForContextShare,
+    splitMessagesByTokenShare,
+    summarizeWithFallback,
+  } = await import("./compaction.js"));
 });
 
 function makeMessage(id: number, size: number): AgentMessage {
@@ -367,5 +425,92 @@ describe("pruneHistoryForContextShare", () => {
     const keptToolResults = pruned.messages.filter((m) => m.role === "toolResult");
     expect(keptToolResults).toHaveLength(0);
     expect(pruned.droppedMessages).toBe(pruned.droppedMessagesList.length);
+  });
+});
+
+describe("summarizeChunks partial summary preservation (#82952)", () => {
+  const testModel = {
+    id: "test",
+    name: "test",
+    contextWindow: 200_000,
+    contextTokens: 200_000,
+    maxTokens: 8192,
+  } as unknown as NonNullable<ExtensionContext["model"]>;
+
+  // Two messages sized to split into two chunks with maxChunkTokens=150.
+  // Each message is ~100 tokens (400 chars / 4), and effectiveMax = floor(150/1.2) = 125.
+  const twoChunkMessages: AgentMessage[] = [
+    { role: "user", content: "x".repeat(400), timestamp: 1 },
+    { role: "user", content: "y".repeat(400), timestamp: 2 },
+  ];
+
+  function callSummarize(messages = twoChunkMessages) {
+    return summarizeWithFallback({
+      messages,
+      model: testModel,
+      apiKey: "test-key", // pragma: allowlist secret
+      signal: new AbortController().signal,
+      reserveTokens: 1000,
+      maxChunkTokens: 150,
+      contextWindow: 200_000,
+    });
+  }
+
+  beforeEach(() => {
+    compactionMocks.generateSummary.mockReset();
+    compactionMocks.logWarn.mockClear();
+  });
+
+  it("returns partial summary when a later chunk fails with a non-abort error", async () => {
+    compactionMocks.generateSummary
+      .mockResolvedValueOnce("Summary of chunk 1")
+      .mockRejectedValue(new Error("API quota exceeded"));
+
+    const result = await callSummarize();
+
+    expect(result).toBe("Summary of chunk 1");
+    expect(compactionMocks.logWarn).toHaveBeenCalledWith(
+      "chunk summarization failed after retries; returning partial summary",
+      expect.objectContaining({ err: expect.any(Error) }),
+    );
+  });
+
+  it("re-throws abort errors instead of returning partial summary", async () => {
+    const abortErr = new Error("aborted");
+    abortErr.name = "AbortError";
+
+    compactionMocks.generateSummary
+      .mockResolvedValueOnce("Summary of chunk 1")
+      .mockRejectedValue(abortErr);
+
+    const result = await callSummarize();
+
+    // Abort error propagates from summarizeChunks; summarizeWithFallback catches it
+    // and falls through to the final fallback (not the partial summary).
+    expect(result).not.toBe("Summary of chunk 1");
+    expect(result).toContain("Context contained");
+    // The chunk-level partial-summary log should NOT appear for abort errors.
+    expect(compactionMocks.logWarn).not.toHaveBeenCalledWith(
+      "chunk summarization failed after retries; returning partial summary",
+      expect.anything(),
+    );
+  });
+
+  it("re-throws timeout errors instead of returning partial summary", async () => {
+    const timeoutErr = new Error("request timed out");
+    timeoutErr.name = "TimeoutError";
+
+    compactionMocks.generateSummary
+      .mockResolvedValueOnce("Summary of chunk 1")
+      .mockRejectedValue(timeoutErr);
+
+    const result = await callSummarize();
+
+    expect(result).not.toBe("Summary of chunk 1");
+    expect(result).toContain("Context contained");
+    expect(compactionMocks.logWarn).not.toHaveBeenCalledWith(
+      "chunk summarization failed after retries; returning partial summary",
+      expect.anything(),
+    );
   });
 });
