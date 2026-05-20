@@ -30,8 +30,14 @@ vi.mock("../terminal/note.js", () => ({
   note,
 }));
 
-const { maybeRepairSandboxImages, maybeRepairSandboxRegistryFiles } =
-  await import("./doctor-sandbox.js");
+const {
+  collectSandboxScopeWarnings,
+  detectSandboxImageIssues,
+  detectSandboxRegistryFileIssues,
+  maybeRepairSandboxImages,
+  maybeRepairSandboxRegistryFiles,
+  repairSandboxImages,
+} = await import("./doctor-sandbox.js");
 
 describe("maybeRepairSandboxImages", () => {
   const mockRuntime: RuntimeEnv = {
@@ -131,6 +137,166 @@ describe("maybeRepairSandboxImages", () => {
     );
     expect(dockerUnavailableWarning).toBeUndefined();
   });
+
+  it("does not offer the default browser setup script for custom browser images", async () => {
+    runExec
+      .mockResolvedValueOnce({ stdout: "24.0.0", stderr: "" })
+      .mockResolvedValueOnce({ stdout: "base image exists", stderr: "" })
+      .mockRejectedValueOnce({ stderr: "No such image: registry.example.com/browser:custom" });
+
+    await maybeRepairSandboxImages(
+      {
+        agents: {
+          defaults: {
+            sandbox: {
+              mode: "all",
+              browser: {
+                enabled: true,
+                image: "registry.example.com/browser:custom",
+              },
+            },
+          },
+        },
+      },
+      mockRuntime,
+      mockPrompter,
+    );
+
+    expect(mockPrompter.confirmRuntimeRepair).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Build browser sandbox image now?",
+      }),
+    );
+    expect(note).toHaveBeenCalledWith(
+      "Sandbox browser image missing: registry.example.com/browser:custom. Build or pull it first.",
+      "Sandbox",
+    );
+  });
+
+  it("detects Docker unavailable as a structured sandbox image issue", async () => {
+    runExec.mockRejectedValue(new Error("Docker not installed"));
+
+    await expect(detectSandboxImageIssues(createSandboxConfig("non-main"))).resolves.toContainEqual(
+      expect.objectContaining({
+        kind: "docker-unavailable",
+        path: "agents.defaults.sandbox.mode",
+        message: expect.stringContaining("Docker is not available"),
+      }),
+    );
+  });
+
+  it("detects missing base and browser sandbox images", async () => {
+    runExec
+      .mockResolvedValueOnce({ stdout: "24.0.0", stderr: "" })
+      .mockRejectedValueOnce({ stderr: "No such image: default-image" })
+      .mockRejectedValueOnce({ stderr: "No such image: browser-image" });
+
+    await expect(
+      detectSandboxImageIssues({
+        agents: {
+          defaults: {
+            sandbox: {
+              mode: "all",
+              browser: { enabled: true },
+            },
+          },
+        },
+      }),
+    ).resolves.toEqual([
+      expect.objectContaining({
+        kind: "missing-image",
+        imageKind: "base",
+        image: "default-image",
+        path: "agents.defaults.sandbox.docker.image",
+        buildScript: "scripts/sandbox-setup.sh",
+      }),
+      expect.objectContaining({
+        kind: "missing-image",
+        imageKind: "browser",
+        image: "browser-image",
+        path: "agents.defaults.sandbox.browser.image",
+        buildScript: "scripts/sandbox-browser-setup.sh",
+      }),
+    ]);
+  });
+
+  it("leaves custom browser sandbox images operator-managed", async () => {
+    runExec
+      .mockResolvedValueOnce({ stdout: "24.0.0", stderr: "" })
+      .mockResolvedValueOnce({ stdout: "base image exists", stderr: "" })
+      .mockRejectedValueOnce({ stderr: "No such image: registry.example.com/browser:custom" });
+
+    await expect(
+      detectSandboxImageIssues({
+        agents: {
+          defaults: {
+            sandbox: {
+              mode: "all",
+              browser: {
+                enabled: true,
+                image: "registry.example.com/browser:custom",
+              },
+            },
+          },
+        },
+      }),
+    ).resolves.toEqual([
+      expect.objectContaining({
+        kind: "missing-image",
+        imageKind: "browser",
+        image: "registry.example.com/browser:custom",
+        path: "agents.defaults.sandbox.browser.image",
+        buildScript: undefined,
+      }),
+    ]);
+  });
+
+  it("routes structured sandbox repair guidance through repair notes", async () => {
+    const repairNote = vi.fn();
+    const prompter = {
+      ...mockPrompter,
+      note: repairNote,
+    };
+    runExec
+      .mockResolvedValueOnce({ stdout: "24.0.0", stderr: "" })
+      .mockRejectedValueOnce({ stderr: "No such image: registry.example.com/sandbox:custom" });
+
+    const result = await repairSandboxImages({
+      cfg: {
+        agents: {
+          defaults: {
+            sandbox: {
+              mode: "all",
+              docker: {
+                image: "registry.example.com/sandbox:custom",
+              },
+            },
+          },
+        },
+      },
+      runtime: mockRuntime,
+      prompter,
+      issues: [
+        {
+          kind: "missing-image",
+          imageKind: "base",
+          image: "registry.example.com/sandbox:custom",
+          path: "agents.defaults.sandbox.docker.image",
+          message: "Sandbox base image missing: registry.example.com/sandbox:custom.",
+          fixHint: "Build or pull it first.",
+        },
+      ],
+    });
+
+    expect(note).not.toHaveBeenCalled();
+    expect(repairNote).toHaveBeenCalledWith(
+      "Sandbox base image missing: registry.example.com/sandbox:custom. Build or pull it first.",
+      "Sandbox",
+    );
+    expect(result.changes).toEqual([
+      "Checked sandbox base image registry.example.com/sandbox:custom.",
+    ]);
+  });
 });
 
 describe("maybeRepairSandboxRegistryFiles", () => {
@@ -169,6 +335,34 @@ describe("maybeRepairSandboxRegistryFiles", () => {
     );
   });
 
+  it("detects legacy registry files for structured lint", async () => {
+    inspectLegacySandboxRegistryFiles.mockResolvedValue([
+      {
+        kind: "containers",
+        registryPath: "/tmp/openclaw/sandbox/containers.json",
+        shardedDir: "/tmp/openclaw/sandbox/containers",
+        exists: true,
+        valid: true,
+        entries: 2,
+      },
+      {
+        kind: "browsers",
+        registryPath: "/tmp/openclaw/sandbox/browsers.json",
+        shardedDir: "/tmp/openclaw/sandbox/browsers",
+        exists: false,
+        valid: true,
+        entries: 0,
+      },
+    ]);
+
+    await expect(detectSandboxRegistryFileIssues()).resolves.toEqual([
+      expect.objectContaining({
+        kind: "containers",
+        registryPath: "/tmp/openclaw/sandbox/containers.json",
+      }),
+    ]);
+  });
+
   it("migrates legacy registry files during doctor --fix", async () => {
     inspectLegacySandboxRegistryFiles.mockResolvedValue([
       {
@@ -199,6 +393,47 @@ describe("maybeRepairSandboxRegistryFiles", () => {
     expect(note).toHaveBeenCalledWith(
       "- Migrated containers registry from /tmp/openclaw/sandbox/containers.json into 2 shards.",
       "Doctor changes",
+    );
+  });
+});
+
+describe("collectSandboxScopeWarnings", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("collects ignored per-agent sandbox overrides under shared scope", () => {
+    expect(
+      collectSandboxScopeWarnings({
+        agents: {
+          defaults: {
+            sandbox: {
+              mode: "all",
+              scope: "shared",
+            },
+          },
+          list: [
+            {
+              id: "work",
+              sandbox: {
+                scope: "shared",
+                docker: {
+                  setupCommand: "echo setup",
+                },
+                browser: {
+                  enabled: true,
+                },
+              },
+            },
+          ],
+        },
+      }),
+    ).toContainEqual(
+      expect.objectContaining({
+        agentId: "work",
+        path: "agents.list.work.sandbox",
+        message: 'agents.list (id "work") sandbox docker/browser overrides ignored.',
+      }),
     );
   });
 });
