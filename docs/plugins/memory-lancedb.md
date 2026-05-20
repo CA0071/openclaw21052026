@@ -227,6 +227,47 @@ for automatic capture. It does not cap recall query embeddings.
 regular expressions. The built-in triggers include common English, Czech,
 Chinese, Japanese, and Korean memory phrases.
 
+## Embedding request budget
+
+When `memory-lancedb` talks to an OpenAI-compatible embedding endpoint you can
+bound how long each request waits and how many times it retries. This protects
+auto-recall (which runs in the `before_prompt_build` hook) from stalling on a
+hung or 5xx-storming embedding backend.
+
+| Setting                | Default     | Range      | Applies to                                       |
+| ---------------------- | ----------- | ---------- | ------------------------------------------------ |
+| `embedding.timeoutMs`  | SDK default | 1000-60000 | per-request timeout for embedding API calls (ms) |
+| `embedding.maxRetries` | SDK default | 0-5        | retries the embedding client attempts per call   |
+
+Both keys are **opt-in**. When you leave them unset, the OpenAI SDK defaults are
+preserved (timeout `600000`ms, `2` retries), so upgrading does not change
+behavior for installs with slow-but-working endpoints. Out-of-range values are
+clamped to the listed range; non-numeric values fall back to the SDK defaults.
+
+```json5
+{
+  plugins: {
+    entries: {
+      "memory-lancedb": {
+        enabled: true,
+        config: {
+          embedding: {
+            provider: "openai",
+            model: "text-embedding-3-small",
+            timeoutMs: 10000,
+            maxRetries: 1,
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+With the example above, a hung embedding endpoint fails fast after ~10s (plus
+one retry) instead of blocking the agent turn on the SDK default. Leave the keys
+out entirely if your endpoint is reliable but occasionally slow.
+
 ## Commands
 
 When `memory-lancedb` is the active memory plugin, it registers the `ltm` CLI
