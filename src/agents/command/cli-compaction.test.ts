@@ -232,6 +232,126 @@ describe("runCliTurnCompactionLifecycle", () => {
     expect(calls).toEqual(["ensure", "resolve"]);
   });
 
+  it("uses compaction.thinkingLevel for CLI context-engine compaction", async () => {
+    const sessionKey = "agent:lossless-agent:cli";
+    const sessionId = "session-cli-thinking";
+    const sessionFile = path.join(tmpDir, "session-cli-thinking.jsonl");
+    await writeSessionFile({ sessionFile, sessionId });
+
+    const sessionEntry: SessionEntry = {
+      sessionId,
+      updatedAt: Date.now(),
+      sessionFile,
+      contextTokens: 1_000,
+      totalTokens: 950,
+      totalTokensFresh: true,
+    };
+    const compactCalls: Array<Parameters<ContextEngine["compact"]>[0]> = [];
+    setCliCompactionTestDeps({
+      resolveContextEngine: async () => buildContextEngine({ compactCalls }),
+      createPreparedEmbeddedPiSettingsManager: async () => ({
+        getCompactionReserveTokens: () => 200,
+        getCompactionKeepRecentTokens: () => 0,
+        applyOverrides: () => {},
+      }),
+      shouldPreemptivelyCompactBeforePrompt: () => ({
+        route: "fits",
+        shouldCompact: false,
+        estimatedPromptTokens: 600,
+        promptBudgetBeforeReserve: 800,
+        overflowTokens: 0,
+        toolResultReducibleChars: 0,
+        effectiveReserveTokens: 200,
+      }),
+      resolveLiveToolResultMaxChars: () => 20_000,
+    });
+
+    await runCliTurnCompactionLifecycle({
+      cfg: {
+        agents: {
+          defaults: { compaction: { thinkingLevel: "high" } },
+          list: [{ id: "lossless-agent", compaction: { thinkingLevel: "off" } }],
+        },
+      } as OpenClawConfig,
+      sessionId,
+      sessionKey,
+      sessionEntry,
+      sessionAgentId: "lossless-agent",
+      workspaceDir: tmpDir,
+      agentDir: tmpDir,
+      provider: "claude-cli",
+      model: "opus",
+      thinkLevel: "high",
+    });
+
+    expect(compactCalls).toHaveLength(1);
+    expect(compactCalls[0]?.runtimeContext?.thinkLevel).toBe("off");
+  });
+
+  it("binds CLI post-compaction maintenance to the resolved legacy session agent", async () => {
+    const sessionKey = "legacy-topic-47";
+    const sessionId = "session-cli-legacy-agent";
+    const sessionFile = path.join(tmpDir, "session-cli-legacy-agent.jsonl");
+    await writeSessionFile({ sessionFile, sessionId });
+
+    const sessionEntry: SessionEntry = {
+      sessionId,
+      updatedAt: Date.now(),
+      sessionFile,
+      contextTokens: 1_000,
+      totalTokens: 950,
+      totalTokensFresh: true,
+    };
+    const compactCalls: Array<Parameters<ContextEngine["compact"]>[0]> = [];
+    const maintenance = vi.fn(
+      async (
+        _params: Parameters<
+          NonNullable<Parameters<typeof setCliCompactionTestDeps>[0]["runContextEngineMaintenance"]>
+        >[0],
+      ) => ({ changed: false, bytesFreed: 0, rewrittenEntries: 0 }),
+    );
+    setCliCompactionTestDeps({
+      resolveContextEngine: async () => buildContextEngine({ compactCalls }),
+      createPreparedEmbeddedPiSettingsManager: async () => ({
+        getCompactionReserveTokens: () => 200,
+        getCompactionKeepRecentTokens: () => 0,
+        applyOverrides: () => {},
+      }),
+      shouldPreemptivelyCompactBeforePrompt: () => ({
+        route: "fits",
+        shouldCompact: false,
+        estimatedPromptTokens: 600,
+        promptBudgetBeforeReserve: 800,
+        overflowTokens: 0,
+        toolResultReducibleChars: 0,
+        effectiveReserveTokens: 200,
+      }),
+      resolveLiveToolResultMaxChars: () => 20_000,
+      runContextEngineMaintenance: maintenance,
+    });
+
+    await runCliTurnCompactionLifecycle({
+      cfg: {} as OpenClawConfig,
+      sessionId,
+      sessionKey,
+      sessionEntry,
+      sessionAgentId: "lossless-agent",
+      workspaceDir: tmpDir,
+      agentDir: tmpDir,
+      provider: "claude-cli",
+      model: "opus",
+    });
+
+    expect(maintenance).toHaveBeenCalledTimes(1);
+    expect(maintenance.mock.calls[0]?.[0]).toMatchObject({
+      reason: "compaction",
+      sessionId,
+      sessionKey,
+      sessionFile,
+      agentId: "lossless-agent",
+    });
+  });
+
   it("bounds a hung CLI context-engine compaction and leaves resume state intact", async () => {
     const sessionKey = "agent:main:cli";
     const sessionId = "session-cli-timeout";
@@ -313,5 +433,73 @@ describe("runCliTurnCompactionLifecycle", () => {
     expect(recordCliCompactionInStore).not.toHaveBeenCalled();
     expect(updatedEntry).toBe(sessionEntry);
     expect(updatedEntry?.cliSessionBindings?.["claude-cli"]?.sessionId).toBe("claude-session");
+  });
+
+  it("selects CLI context-engine compaction timeout from the session agent", async () => {
+    const sessionKey = "agent:lossless-agent:cli";
+    const sessionId = "session-cli-agent-timeout";
+    const sessionFile = path.join(tmpDir, "session-agent-timeout.jsonl");
+    await writeSessionFile({ sessionFile, sessionId });
+
+    const sessionEntry: SessionEntry = {
+      sessionId,
+      updatedAt: Date.now(),
+      sessionFile,
+      contextTokens: 1_000,
+      totalTokens: 950,
+      totalTokensFresh: true,
+    };
+    const compactCalls: Array<Parameters<ContextEngine["compact"]>[0]> = [];
+    setCliCompactionTestDeps({
+      resolveContextEngine: async () => ({
+        ...buildContextEngine({ compactCalls }),
+        async compact(compactParams) {
+          compactCalls.push(compactParams);
+          return await new Promise(() => {});
+        },
+      }),
+      createPreparedEmbeddedPiSettingsManager: async () => ({
+        getCompactionReserveTokens: () => 200,
+        getCompactionKeepRecentTokens: () => 0,
+        applyOverrides: () => {},
+      }),
+      shouldPreemptivelyCompactBeforePrompt: () => ({
+        route: "fits",
+        shouldCompact: false,
+        estimatedPromptTokens: 600,
+        promptBudgetBeforeReserve: 800,
+        overflowTokens: 0,
+        toolResultReducibleChars: 0,
+        effectiveReserveTokens: 200,
+      }),
+      resolveLiveToolResultMaxChars: () => 20_000,
+    });
+
+    vi.useFakeTimers();
+    const pending = runCliTurnCompactionLifecycle({
+      cfg: {
+        agents: {
+          defaults: { compaction: { timeoutSeconds: 60 } },
+          list: [{ id: "lossless-agent", compaction: { timeoutSeconds: 1 } }],
+        },
+      } as OpenClawConfig,
+      sessionId,
+      sessionKey,
+      sessionEntry,
+      sessionAgentId: "lossless-agent",
+      workspaceDir: tmpDir,
+      agentDir: tmpDir,
+      provider: "claude-cli",
+      model: "opus",
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const updatedEntry = await pending;
+    vi.useRealTimers();
+
+    expect(compactCalls).toHaveLength(1);
+    expect(compactCalls[0]?.abortSignal).toBeInstanceOf(AbortSignal);
+    expect(compactCalls[0]?.abortSignal?.aborted).toBe(true);
+    expect(updatedEntry).toBe(sessionEntry);
   });
 });

@@ -1,3 +1,4 @@
+import { resolveAgentCompactionConfig } from "../../agents/agent-scope-config.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { parseNonNegativeByteSize } from "../../config/byte-size.js";
@@ -21,8 +22,11 @@ export function resolveMemoryFlushContextWindowTokens(params: {
   );
 }
 
-export function resolveMaxActiveTranscriptBytes(cfg?: OpenClawConfig): number | undefined {
-  const compaction = cfg?.agents?.defaults?.compaction;
+export function resolveMaxActiveTranscriptBytes(
+  cfg?: OpenClawConfig,
+  agentId?: string,
+): number | undefined {
+  const compaction = resolveAgentCompactionConfig(cfg, agentId);
   if (compaction?.truncateAfterCompaction !== true) {
     return undefined;
   }

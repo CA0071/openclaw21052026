@@ -44,6 +44,7 @@ type AfterTurnPromptCacheCall = { runtimeContext?: { promptCache?: Record<string
 type TrajectoryEvent = { type?: string; data?: Record<string, unknown> };
 type ToolResultGuardInstallParams = {
   midTurnPrecheck?: {
+    enabled?: boolean;
     onMidTurnPrecheck?: (request: MidTurnPrecheckRequest) => void;
   };
 };
@@ -1922,6 +1923,42 @@ describe("runEmbeddedAttempt context engine mid-turn precheck integration", () =
       "context engine loop hook params",
     );
     expect(loopHookParams.midTurnPrecheck).toBeUndefined();
+  });
+
+  it("enables mid-turn precheck from a per-agent compaction override", async () => {
+    await createContextEngineAttemptRunner({
+      contextEngine: createContextEngineBootstrapAndAssemble(),
+      sessionKey,
+      tempPaths,
+      attemptOverrides: {
+        config: {
+          agents: {
+            defaults: {
+              compaction: {
+                mode: "safeguard",
+                midTurnPrecheck: { enabled: false },
+              },
+            },
+            list: [
+              {
+                id: "main",
+                compaction: {
+                  midTurnPrecheck: { enabled: true },
+                },
+              },
+            ],
+          },
+        } as OpenClawConfig,
+      },
+    });
+
+    const guardParams = mockParams(
+      hoisted.installToolResultContextGuardMock,
+      0,
+      "tool result guard params",
+    ) as ToolResultGuardInstallParams;
+    expect(guardParams.midTurnPrecheck).toBeDefined();
+    expect(guardParams.midTurnPrecheck?.enabled).toBe(true);
   });
 
   it("recovers when Pi persists the mid-turn precheck as an assistant error", async () => {

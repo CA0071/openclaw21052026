@@ -3,6 +3,7 @@ import {
   hasOutboundReplyContent,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
+import { resolveAgentCompactionConfig } from "../../agents/agent-scope-config.js";
 import {
   clearAutoFallbackPrimaryProbeSelection,
   entryMatchesAutoFallbackPrimaryProbe,
@@ -47,6 +48,7 @@ import { isMessagingToolSendAction } from "../../agents/pi-embedded-messaging.js
 import { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
 import { buildAgentRuntimeOutcomePlan } from "../../agents/runtime-plan/build.js";
 import {
+  resolveAgentIdFromSessionKey,
   resolveGroupSessionKey,
   type SessionEntry,
   updateSessionStore,
@@ -58,6 +60,7 @@ import { emitAgentEvent, registerAgentRunContext } from "../../infra/agent-event
 import { formatErrorMessage } from "../../infra/errors.js";
 import { CommandLaneClearedError, GatewayDrainingError } from "../../process/command-queue.js";
 import { CommandLane } from "../../process/lanes.js";
+import { classifySessionKeyShape } from "../../routing/session-key.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
   hasNonEmptyString,
@@ -1200,8 +1203,15 @@ export async function runAgentTurnWithFallback(params: {
     params.opts?.onAgentRunStart?.(runId);
   };
   const currentMessageId = params.sessionCtx.MessageSidFull ?? params.sessionCtx.MessageSid;
+  const sessionKeyShape = classifySessionKeyShape(params.sessionKey);
+  const activeAgentId =
+    sessionKeyShape === "agent"
+      ? resolveAgentIdFromSessionKey(params.sessionKey)
+      : (params.followupRun.run.agentId ??
+        resolveAgentIdFromSessionKey(params.sessionKey) ??
+        undefined);
   const shouldNotifyUserAboutCompaction =
-    runtimeConfig?.agents?.defaults?.compaction?.notifyUser === true;
+    resolveAgentCompactionConfig(runtimeConfig, activeAgentId)?.notifyUser === true;
   const sendCompactionNotice = async (phase: "start" | "end" | "incomplete") => {
     if (!params.opts?.onBlockReply) {
       return;
