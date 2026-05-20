@@ -195,6 +195,7 @@ async function compactCliTranscript(params: {
     sessionManager: params.sessionManager,
     runtimeContext,
     config: params.cfg,
+    agentId: params.sessionAgentId,
   });
   return true;
 }
