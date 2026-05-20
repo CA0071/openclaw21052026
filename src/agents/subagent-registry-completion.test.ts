@@ -5,6 +5,13 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 const lifecycleMocks = vi.hoisted(() => ({
   getGlobalHookRunner: vi.fn(),
   runSubagentEnded: vi.fn(async () => {}),
+  logWarn: vi.fn(),
+}));
+
+vi.mock("../logging/subsystem.js", () => ({
+  createSubsystemLogger: () => ({
+    warn: lifecycleMocks.logWarn,
+  }),
 }));
 
 vi.mock("../plugins/hook-runner-global.js", () => ({
@@ -47,6 +54,7 @@ describe("emitSubagentEndedHookOnce", () => {
   beforeEach(() => {
     lifecycleMocks.getGlobalHookRunner.mockClear();
     lifecycleMocks.runSubagentEnded.mockClear();
+    lifecycleMocks.logWarn.mockClear();
   });
 
   it("treats timing differences as different only after both outcomes have timing", () => {
@@ -168,6 +176,27 @@ describe("emitSubagentEndedHookOnce", () => {
 
     expect(emitted).toBe(false);
     expect(params.persist).not.toHaveBeenCalled();
+    expect(inFlightRunIds.has(entry.runId)).toBe(false);
+    expect(entry.endedHookEmittedAt).toBeUndefined();
+  });
+
+  it("logs a warning when hook execution throws (regression #82943)", async () => {
+    lifecycleMocks.runSubagentEnded.mockRejectedValueOnce(new Error("hook failure"));
+    lifecycleMocks.getGlobalHookRunner.mockReturnValue({
+      hasHooks: () => true,
+      runSubagentEnded: lifecycleMocks.runSubagentEnded,
+    });
+
+    const entry = createRunEntry();
+    const inFlightRunIds = new Set<string>();
+    const params = createEmitParams({ entry, inFlightRunIds });
+    const emitted = await mod.emitSubagentEndedHookOnce(params);
+
+    expect(emitted).toBe(false);
+    expect(lifecycleMocks.logWarn).toHaveBeenCalledWith(
+      "emitSubagentEndedHookOnce failed",
+      expect.objectContaining({ err: expect.any(Error) }),
+    );
     expect(inFlightRunIds.has(entry.runId)).toBe(false);
     expect(entry.endedHookEmittedAt).toBeUndefined();
   });

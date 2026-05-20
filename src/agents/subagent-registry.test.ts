@@ -99,6 +99,7 @@ const mocks = vi.hoisted(() => ({
   runSubagentEnded: vi.fn(async () => {}),
   resolveAgentTimeoutMs: vi.fn(() => 1_000),
   scheduleOrphanRecovery: vi.fn(),
+  logWarn: vi.fn(),
 }));
 
 vi.mock("../gateway/call.js", () => ({
@@ -160,6 +161,19 @@ vi.mock("./timeout.js", () => ({
 
 vi.mock("./subagent-orphan-recovery.js", () => ({
   scheduleOrphanRecovery: mocks.scheduleOrphanRecovery,
+}));
+
+vi.mock("../logging/subsystem.js", () => ({
+  createSubsystemLogger: () => {
+    const logger: Record<string, unknown> = {
+      warn: mocks.logWarn,
+      info: () => {},
+      error: () => {},
+      debug: () => {},
+    };
+    logger.child = () => logger;
+    return logger;
+  },
 }));
 
 describe("subagent registry seam flow", () => {
@@ -1384,5 +1398,18 @@ describe("subagent registry seam flow", () => {
         },
       );
     });
+  });
+
+  it("logs a warning when restoring subagent runs from disk fails (regression #82943)", () => {
+    mocks.restoreSubagentRunsFromDisk.mockImplementation(() => {
+      throw new Error("disk read failure");
+    });
+
+    mod.initSubagentRegistry();
+
+    expect(mocks.logWarn).toHaveBeenCalledWith(
+      "subagent restore from disk failed",
+      expect.objectContaining({ err: expect.any(Error) }),
+    );
   });
 });
