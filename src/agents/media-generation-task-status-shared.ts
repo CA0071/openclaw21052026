@@ -1,9 +1,143 @@
-import { normalizeLowercaseStringOrEmpty } from "../shared/string-coerce.js";
-import type { TaskRecord } from "../tasks/task-registry.types.js";
 import {
-  buildSessionAsyncTaskStatusDetails,
-  findActiveSessionTask,
-} from "./session-async-task-status.js";
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "../shared/string-coerce.js";
+import { listFreshTasksForOwnerKey } from "../tasks/runtime-internal.js";
+import type { TaskRecord } from "../tasks/task-registry.types.js";
+import { buildSessionAsyncTaskStatusDetails } from "./session-async-task-status.js";
+import { stableStringify } from "./stable-stringify.js";
+
+type RecentMediaGenerationTaskStart = {
+  task: TaskRecord;
+  requestKey?: string;
+};
+
+const MAX_RECENT_MEDIA_GENERATION_TASK_STARTS_PER_KEY = 32;
+const recentMediaGenerationTaskStarts = new Map<string, RecentMediaGenerationTaskStart[]>();
+
+export function buildMediaGenerationRequestKey(value: Record<string, unknown>): string {
+  return stableStringify(value);
+}
+
+function buildRecentMediaGenerationTaskKey(params: {
+  sessionKey?: string;
+  taskKind: string;
+  sourcePrefix: string;
+}): string | undefined {
+  const sessionKey = normalizeOptionalString(params.sessionKey);
+  const taskKind = normalizeOptionalString(params.taskKind);
+  const sourcePrefix = normalizeOptionalString(params.sourcePrefix);
+  if (!sessionKey || !taskKind || !sourcePrefix) {
+    return undefined;
+  }
+  return `${sessionKey}\0${taskKind}\0${sourcePrefix}`;
+}
+
+function isRecentMediaGenerationTaskRecord(params: {
+  task: TaskRecord;
+  maxAgeMs: number;
+  nowMs: number;
+}) {
+  const activityAt =
+    params.task.endedAt ??
+    params.task.lastEventAt ??
+    params.task.startedAt ??
+    params.task.createdAt;
+  return Number.isFinite(activityAt) && params.nowMs - activityAt <= params.maxAgeMs;
+}
+
+function getMediaGenerationTaskActivityAt(task: TaskRecord): number {
+  return task.endedAt ?? task.lastEventAt ?? task.startedAt ?? task.createdAt;
+}
+
+function pruneRecentMediaGenerationTaskStarts(params: {
+  maxAgeMs: number;
+  nowMs: number;
+  preserveKey?: string;
+}) {
+  for (const [key, entries] of recentMediaGenerationTaskStarts.entries()) {
+    if (params.preserveKey === key) {
+      continue;
+    }
+    const freshEntries = entries.filter((entry) =>
+      isRecentMediaGenerationTaskRecord({ task: entry.task, ...params }),
+    );
+    if (freshEntries.length === 0) {
+      recentMediaGenerationTaskStarts.delete(key);
+    } else if (freshEntries.length !== entries.length) {
+      recentMediaGenerationTaskStarts.set(key, freshEntries);
+    }
+  }
+}
+
+function mediaGenerationSourceMatches(task: TaskRecord, sourcePrefix: string): boolean {
+  const sourceId = task.sourceId?.trim() ?? "";
+  return sourceId === sourcePrefix || sourceId.startsWith(`${sourcePrefix}:`);
+}
+
+function mediaGenerationTaskLabelMatches(task: TaskRecord, taskLabel: string): boolean {
+  return normalizeOptionalString(task.task) === taskLabel;
+}
+
+function isTaskStillBlockingDuplicateGuard(task: TaskRecord): boolean {
+  return task.status === "queued" || task.status === "running";
+}
+
+function isTaskRecentSuccessfulDuplicate(params: {
+  task: TaskRecord;
+  requestKey?: string;
+  cachedRequestKey?: string;
+  maxAgeMs: number;
+  nowMs: number;
+}): boolean {
+  return (
+    params.task.status === "succeeded" &&
+    Boolean(params.requestKey && params.cachedRequestKey === params.requestKey) &&
+    isRecentMediaGenerationTaskRecord({
+      task: params.task,
+      maxAgeMs: params.maxAgeMs,
+      nowMs: params.nowMs,
+    })
+  );
+}
+
+function findPersistedTaskForRecentMediaGenerationStart(params: {
+  sessionKey: string;
+  cachedTask: TaskRecord;
+  taskKind: string;
+  sourcePrefix: string;
+}): TaskRecord | undefined {
+  return listFreshTasksForOwnerKey(params.sessionKey).find((task) => {
+    if (
+      task.runtime !== "cli" ||
+      task.scopeKind !== "session" ||
+      task.taskKind !== params.taskKind ||
+      !mediaGenerationSourceMatches(task, params.sourcePrefix)
+    ) {
+      return false;
+    }
+    if (task.taskId === params.cachedTask.taskId) {
+      return true;
+    }
+    return Boolean(task.runId && task.runId === params.cachedTask.runId);
+  });
+}
+
+function removeRecentMediaGenerationTaskStart(
+  key: string,
+  entryToRemove: RecentMediaGenerationTaskStart,
+) {
+  const entries = recentMediaGenerationTaskStarts.get(key);
+  if (!entries?.length) {
+    return;
+  }
+  const filtered = entries.filter((entry) => entry !== entryToRemove);
+  if (filtered.length > 0) {
+    recentMediaGenerationTaskStarts.set(key, filtered);
+  } else {
+    recentMediaGenerationTaskStarts.delete(key);
+  }
+}
 
 export function isActiveMediaGenerationTask(params: {
   task: TaskRecord;
@@ -15,6 +149,137 @@ export function isActiveMediaGenerationTask(params: {
     params.task.taskKind === params.taskKind &&
     (params.task.status === "queued" || params.task.status === "running")
   );
+}
+
+export function recordRecentMediaGenerationTaskStartForSession(params: {
+  sessionKey?: string;
+  taskKind: string;
+  sourcePrefix: string;
+  taskId: string;
+  runId?: string;
+  taskLabel: string;
+  requestKey?: string;
+  providerId?: string;
+  progressSummary: string;
+  nowMs?: number;
+}) {
+  const key = buildRecentMediaGenerationTaskKey(params);
+  const sessionKey = normalizeOptionalString(params.sessionKey);
+  if (!key || !sessionKey) {
+    return;
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  const entry: RecentMediaGenerationTaskStart = {
+    requestKey: normalizeOptionalString(params.requestKey),
+    task: {
+      taskId: params.taskId,
+      runtime: "cli",
+      taskKind: params.taskKind,
+      sourceId: params.providerId?.trim()
+        ? `${params.sourcePrefix}:${params.providerId.trim()}`
+        : params.sourcePrefix,
+      requesterSessionKey: sessionKey,
+      ownerKey: sessionKey,
+      scopeKind: "session",
+      ...(params.runId ? { runId: params.runId } : {}),
+      task: params.taskLabel,
+      status: "running",
+      deliveryStatus: "not_applicable",
+      notifyPolicy: "silent",
+      createdAt: nowMs,
+      startedAt: nowMs,
+      lastEventAt: nowMs,
+      progressSummary: params.progressSummary,
+    },
+  };
+  const entries = (recentMediaGenerationTaskStarts.get(key) ?? []).filter((existing) => {
+    if (existing.task.taskId === params.taskId) {
+      return false;
+    }
+    if (params.runId && existing.task.runId === params.runId) {
+      return false;
+    }
+    return true;
+  });
+  entries.unshift(entry);
+  entries.sort(
+    (a, b) => getMediaGenerationTaskActivityAt(b.task) - getMediaGenerationTaskActivityAt(a.task),
+  );
+  recentMediaGenerationTaskStarts.set(
+    key,
+    entries.slice(0, MAX_RECENT_MEDIA_GENERATION_TASK_STARTS_PER_KEY),
+  );
+}
+
+export function findRecentStartedMediaGenerationTaskForSession(params: {
+  sessionKey?: string;
+  taskKind: string;
+  sourcePrefix: string;
+  maxAgeMs: number;
+  taskLabel?: string;
+  requestKey?: string;
+  nowMs?: number;
+}): TaskRecord | undefined {
+  const key = buildRecentMediaGenerationTaskKey(params);
+  const sessionKey = normalizeOptionalString(params.sessionKey);
+  if (!key || !sessionKey) {
+    return undefined;
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  const maxAgeMs = Math.max(0, Math.floor(params.maxAgeMs));
+  pruneRecentMediaGenerationTaskStarts({ maxAgeMs, nowMs, preserveKey: key });
+  const entries = recentMediaGenerationTaskStarts.get(key);
+  if (!entries?.length) {
+    return undefined;
+  }
+  for (const entry of entries) {
+    const task = entry.task;
+    if (params.taskLabel && !mediaGenerationTaskLabelMatches(task, params.taskLabel)) {
+      continue;
+    }
+    const persistedTask = findPersistedTaskForRecentMediaGenerationStart({
+      sessionKey,
+      cachedTask: task,
+      taskKind: params.taskKind,
+      sourcePrefix: params.sourcePrefix,
+    });
+    if (persistedTask) {
+      if (params.taskLabel && !mediaGenerationTaskLabelMatches(persistedTask, params.taskLabel)) {
+        continue;
+      }
+      if (isTaskStillBlockingDuplicateGuard(persistedTask)) {
+        return persistedTask;
+      }
+      if (persistedTask.status === "succeeded" && entry.requestKey && !params.requestKey) {
+        continue;
+      }
+      if (
+        isTaskRecentSuccessfulDuplicate({
+          task: persistedTask,
+          requestKey: params.requestKey,
+          cachedRequestKey: entry.requestKey,
+          maxAgeMs,
+          nowMs,
+        })
+      ) {
+        return persistedTask;
+      }
+      if (!isRecentMediaGenerationTaskRecord({ task: persistedTask, maxAgeMs, nowMs })) {
+        removeRecentMediaGenerationTaskStart(key, entry);
+      }
+      continue;
+    }
+    if (!isRecentMediaGenerationTaskRecord({ task, maxAgeMs, nowMs })) {
+      removeRecentMediaGenerationTaskStart(key, entry);
+      continue;
+    }
+    return { ...task };
+  }
+  return undefined;
+}
+
+export function resetRecentMediaGenerationDuplicateGuardsForTests() {
+  recentMediaGenerationTaskStarts.clear();
 }
 
 export function getMediaGenerationTaskProviderId(
@@ -35,13 +300,59 @@ export function findActiveMediaGenerationTaskForSession(params: {
   sourcePrefix: string;
   taskLabel?: string;
 }): TaskRecord | undefined {
-  return findActiveSessionTask({
-    sessionKey: params.sessionKey,
-    runtime: "cli",
-    taskKind: params.taskKind,
-    task: params.taskLabel,
-    sourceIdPrefix: params.sourcePrefix,
+  const matches = listActiveMediaGenerationTasksForSession(params);
+  return matches.find((task) => task.status === "running") ?? matches[0];
+}
+
+export function listActiveMediaGenerationTasksForSession(params: {
+  sessionKey?: string;
+  taskKind: string;
+  sourcePrefix: string;
+  taskLabel?: string;
+}): TaskRecord[] {
+  const sessionKey = normalizeOptionalString(params.sessionKey);
+  if (!sessionKey) {
+    return [];
+  }
+  const taskLabel = normalizeOptionalString(params.taskLabel);
+  const sourcePrefix = normalizeOptionalString(params.sourcePrefix);
+  return listFreshTasksForOwnerKey(sessionKey).filter((task) => {
+    if (
+      task.runtime !== "cli" ||
+      task.scopeKind !== "session" ||
+      task.taskKind !== params.taskKind ||
+      !isTaskStillBlockingDuplicateGuard(task)
+    ) {
+      return false;
+    }
+    if (sourcePrefix && !mediaGenerationSourceMatches(task, sourcePrefix)) {
+      return false;
+    }
+    if (taskLabel && !mediaGenerationTaskLabelMatches(task, taskLabel)) {
+      return false;
+    }
+    return true;
   });
+}
+
+export function findDuplicateGuardMediaGenerationTaskForSession(params: {
+  sessionKey?: string;
+  taskKind: string;
+  sourcePrefix: string;
+  taskLabel?: string;
+  requestKey?: string;
+  maxAgeMs: number;
+}): TaskRecord | undefined {
+  return (
+    findRecentStartedMediaGenerationTaskForSession(params) ??
+    findActiveMediaGenerationTaskForSession({
+      sessionKey: params.sessionKey,
+      taskKind: params.taskKind,
+      sourcePrefix: params.sourcePrefix,
+      taskLabel: params.taskLabel,
+    }) ??
+    undefined
+  );
 }
 
 export function buildMediaGenerationTaskStatusDetails(params: {
@@ -51,6 +362,7 @@ export function buildMediaGenerationTaskStatusDetails(params: {
   const provider = getMediaGenerationTaskProviderId(params.task, params.sourcePrefix);
   return {
     ...buildSessionAsyncTaskStatusDetails(params.task),
+    active: isTaskStillBlockingDuplicateGuard(params.task),
     ...(provider ? { provider } : {}),
   };
 }
@@ -64,8 +376,14 @@ export function buildMediaGenerationTaskStatusText(params: {
   duplicateGuard?: boolean;
 }): string {
   const provider = getMediaGenerationTaskProviderId(params.task, params.sourcePrefix);
+  const active =
+    params.task.status === "queued" ||
+    params.task.status === "running" ||
+    params.task.terminalOutcome === "blocked";
   const lines = [
-    `${params.nounLabel} task ${params.task.taskId} is already ${params.task.status}${provider ? ` with ${provider}` : ""}.`,
+    active
+      ? `${params.nounLabel} task ${params.task.taskId} is already ${params.task.status}${provider ? ` with ${provider}` : ""}.`
+      : `${params.nounLabel} task ${params.task.taskId} recently ${params.task.status}${provider ? ` with ${provider}` : ""}.`,
     params.task.progressSummary ? `Progress: ${params.task.progressSummary}.` : null,
     params.duplicateGuard
       ? `Do not call ${params.toolName} again for this request. Wait for the completion event; the completion agent will send the finished ${params.completionLabel} here.`

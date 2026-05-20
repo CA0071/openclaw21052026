@@ -238,6 +238,27 @@ describe("video generate background helpers", () => {
     expect(announceDeliveryMocks.deliverSubagentAnnouncement).toHaveBeenCalledTimes(1);
   });
 
+  it("does not send a second direct video fallback when generated-media delivery is unconfirmed", async () => {
+    announceDeliveryMocks.deliverSubagentAnnouncement.mockResolvedValue({
+      delivered: false,
+      path: "direct",
+      error: "completion agent did not deliver through the message tool",
+    });
+
+    const delivered = await wakeVideoGenerationTaskCompletion({
+      ...createMediaCompletionFixture({
+        runId: "tool:video_generate:abc",
+        taskLabel: "friendly lobster surfing",
+        result: "Generated 1 video.\nMEDIA:/tmp/generated-lobster.mp4",
+        mediaUrls: ["/tmp/generated-lobster.mp4"],
+      }),
+    });
+
+    expect(delivered).toBe(false);
+    expect(taskDeliveryRuntimeMocks.sendMessage).not.toHaveBeenCalled();
+    expect(announceDeliveryMocks.deliverSubagentAnnouncement).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps active video generation failure wakes agent-mediated", async () => {
     announceDeliveryMocks.deliverSubagentAnnouncement.mockResolvedValue({
       delivered: true,

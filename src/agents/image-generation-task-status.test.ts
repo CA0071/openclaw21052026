@@ -3,15 +3,30 @@ import {
   buildActiveImageGenerationTaskPromptContextForSession,
   buildImageGenerationTaskStatusDetails,
   buildImageGenerationTaskStatusText,
+  buildImageGenerationTasksStatusText,
   findActiveImageGenerationTaskForSession,
+  findDuplicateGuardImageGenerationTaskForSession,
   getImageGenerationTaskProviderId,
   isActiveImageGenerationTask,
   IMAGE_GENERATION_TASK_KIND,
+  listActiveImageGenerationTasksForSession,
 } from "./image-generation-task-status.js";
+import {
+  recordRecentMediaGenerationTaskStartForSession,
+  resetRecentMediaGenerationDuplicateGuardsForTests,
+} from "./media-generation-task-status-shared.js";
 
-const taskRuntimeInternalMocks = vi.hoisted(() => ({
-  listTasksForOwnerKey: vi.fn(),
-}));
+const taskRuntimeInternalMocks = vi.hoisted(() => {
+  const mocks = {
+    listTasksForOwnerKey: vi.fn(),
+    listFreshTasksForOwnerKey: vi.fn(),
+    reloadTaskRegistryFromStore: vi.fn(),
+  };
+  mocks.listFreshTasksForOwnerKey.mockImplementation((ownerKey) =>
+    mocks.listTasksForOwnerKey(ownerKey),
+  );
+  return mocks;
+});
 
 vi.mock("../tasks/runtime-internal.js", () => taskRuntimeInternalMocks);
 
@@ -28,6 +43,12 @@ describe("image generation task status", () => {
   beforeEach(() => {
     taskRuntimeInternalMocks.listTasksForOwnerKey.mockReset();
     taskRuntimeInternalMocks.listTasksForOwnerKey.mockReturnValue([]);
+    taskRuntimeInternalMocks.listFreshTasksForOwnerKey.mockReset();
+    taskRuntimeInternalMocks.listFreshTasksForOwnerKey.mockImplementation((ownerKey) =>
+      taskRuntimeInternalMocks.listTasksForOwnerKey(ownerKey),
+    );
+    taskRuntimeInternalMocks.reloadTaskRegistryFromStore.mockReset();
+    resetRecentMediaGenerationDuplicateGuardsForTests();
   });
 
   it("recognizes active session-backed image generation tasks", () => {
@@ -157,6 +178,286 @@ describe("image generation task status", () => {
         prompt: "Third diagram prompt",
       }),
     ).toBeUndefined();
+  });
+
+  it("lists multiple active image tasks for status", () => {
+    taskRuntimeInternalMocks.listTasksForOwnerKey.mockReturnValue([
+      {
+        taskId: "task-first",
+        runtime: "cli",
+        taskKind: IMAGE_GENERATION_TASK_KIND,
+        sourceId: "image_generate:openai",
+        requesterSessionKey: "agent:main",
+        ownerKey: "agent:main",
+        scopeKind: "session",
+        task: "First diagram prompt",
+        status: "running",
+        deliveryStatus: "not_applicable",
+        notifyPolicy: "silent",
+        createdAt: Date.now() - 2_000,
+        progressSummary: "Generating first image",
+      },
+      {
+        taskId: "task-second",
+        runtime: "cli",
+        taskKind: IMAGE_GENERATION_TASK_KIND,
+        sourceId: "image_generate:xai",
+        requesterSessionKey: "agent:main",
+        ownerKey: "agent:main",
+        scopeKind: "session",
+        task: "Second diagram prompt",
+        status: "running",
+        deliveryStatus: "not_applicable",
+        notifyPolicy: "silent",
+        createdAt: Date.now(),
+        progressSummary: "Generating second image",
+      },
+    ]);
+
+    const tasks = listActiveImageGenerationTasksForSession("agent:main");
+
+    expect(tasks.map((task) => task.taskId)).toEqual(["task-first", "task-second"]);
+    const text = buildImageGenerationTasksStatusText(tasks);
+    expect(text).toContain("2 active image generation tasks");
+    expect(text).toContain("Task task-first is running with openai");
+    expect(text).toContain("Task task-second is running with xai");
+  });
+
+  it("uses a matching recent-start request key as a succeeded duplicate guard", () => {
+    const now = Date.now();
+    recordRecentMediaGenerationTaskStartForSession({
+      sessionKey: "agent:main",
+      taskKind: IMAGE_GENERATION_TASK_KIND,
+      sourcePrefix: "image_generate",
+      taskId: "task-completed",
+      runId: "run-completed",
+      taskLabel: "recent prompt",
+      requestKey: "image-request:a",
+      providerId: "xai",
+      progressSummary: "Generating image",
+      nowMs: now - 20_000,
+    });
+    taskRuntimeInternalMocks.listTasksForOwnerKey.mockReturnValue([
+      {
+        taskId: "task-completed",
+        runId: "run-completed",
+        runtime: "cli",
+        taskKind: IMAGE_GENERATION_TASK_KIND,
+        sourceId: "image_generate:xai",
+        requesterSessionKey: "agent:main",
+        ownerKey: "agent:main",
+        scopeKind: "session",
+        task: "recent prompt",
+        status: "succeeded",
+        deliveryStatus: "not_applicable",
+        notifyPolicy: "silent",
+        createdAt: now - 20_000,
+        endedAt: now - 10_000,
+        progressSummary: "Generated 1 image",
+      },
+    ]);
+
+    const task = findDuplicateGuardImageGenerationTaskForSession("agent:main", {
+      requestKey: "image-request:a",
+    });
+
+    expect(task?.taskId).toBe("task-completed");
+    expect(buildImageGenerationTaskStatusText(task!, { duplicateGuard: true })).toContain(
+      "Image generation task task-completed recently succeeded with xai.",
+    );
+  });
+
+  it("keeps recent duplicate guards for earlier concurrent image prompts", () => {
+    const now = Date.now();
+    recordRecentMediaGenerationTaskStartForSession({
+      sessionKey: "agent:main",
+      taskKind: IMAGE_GENERATION_TASK_KIND,
+      sourcePrefix: "image_generate",
+      taskId: "task-cat",
+      runId: "run-cat",
+      taskLabel: "cat prompt",
+      requestKey: "image-request:cat",
+      providerId: "xai",
+      progressSummary: "Generating image",
+      nowMs: now - 20_000,
+    });
+    recordRecentMediaGenerationTaskStartForSession({
+      sessionKey: "agent:main",
+      taskKind: IMAGE_GENERATION_TASK_KIND,
+      sourcePrefix: "image_generate",
+      taskId: "task-dog",
+      runId: "run-dog",
+      taskLabel: "dog prompt",
+      requestKey: "image-request:dog",
+      providerId: "xai",
+      progressSummary: "Generating image",
+      nowMs: now - 5_000,
+    });
+    taskRuntimeInternalMocks.listTasksForOwnerKey.mockReturnValue([
+      {
+        taskId: "task-dog",
+        runId: "run-dog",
+        runtime: "cli",
+        taskKind: IMAGE_GENERATION_TASK_KIND,
+        sourceId: "image_generate:xai",
+        requesterSessionKey: "agent:main",
+        ownerKey: "agent:main",
+        scopeKind: "session",
+        task: "dog prompt",
+        status: "running",
+        deliveryStatus: "not_applicable",
+        notifyPolicy: "silent",
+        createdAt: now - 5_000,
+        startedAt: now - 5_000,
+        progressSummary: "Generating image",
+      },
+      {
+        taskId: "task-cat",
+        runId: "run-cat",
+        runtime: "cli",
+        taskKind: IMAGE_GENERATION_TASK_KIND,
+        sourceId: "image_generate:xai",
+        requesterSessionKey: "agent:main",
+        ownerKey: "agent:main",
+        scopeKind: "session",
+        task: "cat prompt",
+        status: "succeeded",
+        deliveryStatus: "not_applicable",
+        notifyPolicy: "silent",
+        createdAt: now - 20_000,
+        endedAt: now - 1_000,
+        progressSummary: "Generated 1 image",
+      },
+    ]);
+
+    const task = findDuplicateGuardImageGenerationTaskForSession("agent:main", {
+      prompt: "cat prompt",
+      requestKey: "image-request:cat",
+    });
+
+    expect(task?.taskId).toBe("task-cat");
+    expect(task?.status).toBe("succeeded");
+  });
+
+  it("does not use a recent succeeded image task without a matching request key", () => {
+    const now = Date.now();
+    recordRecentMediaGenerationTaskStartForSession({
+      sessionKey: "agent:main",
+      taskKind: IMAGE_GENERATION_TASK_KIND,
+      sourcePrefix: "image_generate",
+      taskId: "task-completed",
+      runId: "run-completed",
+      taskLabel: "recent prompt",
+      requestKey: "image-request:a",
+      providerId: "xai",
+      progressSummary: "Generating image",
+      nowMs: now - 20_000,
+    });
+    taskRuntimeInternalMocks.listTasksForOwnerKey.mockReturnValue([
+      {
+        taskId: "task-completed",
+        runId: "run-completed",
+        runtime: "cli",
+        taskKind: IMAGE_GENERATION_TASK_KIND,
+        sourceId: "image_generate:xai",
+        requesterSessionKey: "agent:main",
+        ownerKey: "agent:main",
+        scopeKind: "session",
+        task: "recent prompt",
+        status: "succeeded",
+        deliveryStatus: "not_applicable",
+        notifyPolicy: "silent",
+        createdAt: now - 20_000,
+        endedAt: now - 10_000,
+        progressSummary: "Generated 1 image",
+      },
+    ]);
+
+    expect(
+      findDuplicateGuardImageGenerationTaskForSession("agent:main", {
+        requestKey: "image-request:b",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("uses a recent persisted completion instead of pruning a stale recent-start cache", () => {
+    const now = Date.now();
+    recordRecentMediaGenerationTaskStartForSession({
+      sessionKey: "agent:main",
+      taskKind: IMAGE_GENERATION_TASK_KIND,
+      sourcePrefix: "image_generate",
+      taskId: "task-completed",
+      runId: "run-completed",
+      taskLabel: "recent prompt",
+      requestKey: "image-request:stale",
+      providerId: "xai",
+      progressSummary: "Generating image",
+      nowMs: now - 3 * 60_000,
+    });
+    taskRuntimeInternalMocks.listTasksForOwnerKey.mockReturnValue([
+      {
+        taskId: "task-completed",
+        runId: "run-completed",
+        runtime: "cli",
+        taskKind: IMAGE_GENERATION_TASK_KIND,
+        sourceId: "image_generate:xai",
+        requesterSessionKey: "agent:main",
+        ownerKey: "agent:main",
+        scopeKind: "session",
+        task: "recent prompt",
+        status: "succeeded",
+        deliveryStatus: "not_applicable",
+        notifyPolicy: "silent",
+        createdAt: now - 3 * 60_000,
+        endedAt: now - 1_000,
+        progressSummary: "Generated 1 image",
+      },
+    ]);
+
+    const task = findDuplicateGuardImageGenerationTaskForSession("agent:main", {
+      requestKey: "image-request:stale",
+    });
+
+    expect(task?.status).toBe("succeeded");
+    expect(buildImageGenerationTaskStatusText(task!, { duplicateGuard: true })).toContain(
+      "Image generation task task-completed recently succeeded with xai.",
+    );
+  });
+
+  it("clears the recent-start cache when the persisted task has failed", () => {
+    const now = Date.now();
+    recordRecentMediaGenerationTaskStartForSession({
+      sessionKey: "agent:main",
+      taskKind: IMAGE_GENERATION_TASK_KIND,
+      sourcePrefix: "image_generate",
+      taskId: "task-failed",
+      runId: "run-failed",
+      taskLabel: "retryable prompt",
+      providerId: "xai",
+      progressSummary: "Generating image",
+      nowMs: now - 5_000,
+    });
+    taskRuntimeInternalMocks.listTasksForOwnerKey.mockReturnValue([
+      {
+        taskId: "task-failed",
+        runId: "run-failed",
+        runtime: "cli",
+        taskKind: IMAGE_GENERATION_TASK_KIND,
+        sourceId: "image_generate:xai",
+        requesterSessionKey: "agent:main",
+        ownerKey: "agent:main",
+        scopeKind: "session",
+        task: "retryable prompt",
+        status: "failed",
+        deliveryStatus: "not_applicable",
+        notifyPolicy: "silent",
+        createdAt: now - 5_000,
+        endedAt: now - 1_000,
+        progressSummary: "Image generation failed",
+      },
+    ]);
+
+    expect(findDuplicateGuardImageGenerationTaskForSession("agent:main")).toBeUndefined();
   });
 
   it("builds prompt context for active session work", () => {
