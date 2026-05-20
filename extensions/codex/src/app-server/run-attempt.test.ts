@@ -283,6 +283,13 @@ function mockCall(mock: unknown, label: string, index = 0): unknown[] {
   return call;
 }
 
+function parseJsonLines<T>(raw: string): T[] {
+  return raw
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line) as T);
+}
+
 function createAppServerHarness(
   requestImpl: (method: string, params: unknown) => Promise<unknown>,
   options: {
@@ -1767,6 +1774,48 @@ describe("runCodexAppServerAttempt", () => {
     expect(message?.schemaChars).toBeGreaterThan(0);
     expect(webSearch?.schemaChars).toBe(0);
     expect(report?.tools.schemaChars).toBe(message?.schemaChars);
+  });
+
+  it("mirrors the accepted prompt before Codex turn completion", async () => {
+    const harness = createStartedThreadHarness();
+    const sessionFile = path.join(tempDir, "session.jsonl");
+    const params = createParams(sessionFile, path.join(tempDir, "workspace"));
+    params.prompt = "show this inbound message immediately";
+
+    const run = runCodexAppServerAttempt(params);
+    await harness.waitForMethod("turn/start", 120_000);
+
+    type TranscriptRecord = {
+      type?: string;
+      message?: { role?: string; content?: unknown; idempotencyKey?: string };
+    };
+    let earlyMessages: TranscriptRecord[] = [];
+    try {
+      await vi.waitFor(
+        async () => {
+          earlyMessages = parseJsonLines<TranscriptRecord>(
+            await fs.readFile(sessionFile, "utf8"),
+          ).filter((record) => record.type === "message");
+          expect(earlyMessages).toHaveLength(1);
+        },
+        { interval: 1, timeout: 1_000 },
+      );
+
+      expect(earlyMessages[0]?.message?.role).toBe("user");
+      expect(earlyMessages[0]?.message?.content).toBe("show this inbound message immediately");
+      expect(earlyMessages[0]?.message?.idempotencyKey).toBe(
+        "codex-app-server:thread-1:turn-1:prompt",
+      );
+    } finally {
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await run;
+    }
+
+    const finalMessages = parseJsonLines<{
+      type?: string;
+      message?: { role?: string; idempotencyKey?: string };
+    }>(await fs.readFile(sessionFile, "utf8")).filter((record) => record.type === "message");
+    expect(finalMessages.filter((record) => record.message?.role === "user")).toHaveLength(1);
   });
 
   it("keeps searchable Codex dynamic tools canonical in mirrored transcript snapshots", async () => {
