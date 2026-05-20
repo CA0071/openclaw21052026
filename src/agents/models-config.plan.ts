@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { isRecord } from "../utils.js";
+import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import {
   mergeProviders,
   mergeWithExistingProviderSecrets,
@@ -105,6 +106,30 @@ function resolveProvidersForMode(params: {
   });
 }
 
+function sanitizeProvidersForModelsJson(params: {
+  providers: Record<string, ProviderConfig>;
+  secretRefManagedProviders: ReadonlySet<string>;
+}): Record<string, ProviderConfig> {
+  let mutated = false;
+  const next: Record<string, ProviderConfig> = {};
+  for (const [providerKey, provider] of Object.entries(params.providers)) {
+    const apiKey = typeof provider.apiKey === "string" ? provider.apiKey.trim() : "";
+    const keepApiKey =
+      !apiKey ||
+      isNonSecretApiKeyMarker(apiKey) ||
+      params.secretRefManagedProviders.has(providerKey.trim());
+    if (keepApiKey) {
+      next[providerKey] = provider;
+      continue;
+    }
+    mutated = true;
+    const sanitizedProvider = { ...provider };
+    delete sanitizedProvider.apiKey;
+    next[providerKey] = sanitizedProvider;
+  }
+  return mutated ? next : params.providers;
+}
+
 export async function planOpenClawModelsJsonWithDeps(
   params: {
     cfg: OpenClawConfig;
@@ -178,7 +203,11 @@ export async function planOpenClawModelsJsonWithDeps(
       secretRefManagedProviders,
     }) ?? normalizedMergedProviders;
   const finalProviders = applyNativeStreamingUsageCompat(secretEnforcedProviders);
-  const nextContents = `${JSON.stringify({ providers: finalProviders }, null, 2)}\n`;
+  const serializableProviders = sanitizeProvidersForModelsJson({
+    providers: finalProviders,
+    secretRefManagedProviders,
+  });
+  const nextContents = `${JSON.stringify({ providers: serializableProviders }, null, 2)}\n`;
 
   if (params.existingRaw === nextContents) {
     return { action: "noop" };
