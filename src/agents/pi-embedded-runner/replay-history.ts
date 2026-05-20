@@ -722,9 +722,21 @@ export async function sanitizeSessionHistory(params: {
       ...resolveImageSanitizationLimits(params.config),
     },
   );
-  const validatedThinkingSignatures = policy.preserveSignatures
-    ? stripInvalidThinkingSignatures(sanitizedImages)
-    : sanitizedImages;
+  // Strip invalid thinking signatures unconditionally for providers that
+  // require signed thinking (Anthropic, Bedrock, Anthropic Vertex).
+  // Incomplete blocks without valid signatures are never replayable against
+  // these providers, and recovery paths may resolve with a policy that
+  // omits preserveSignatures.
+  //
+  // Other providers (including anthropic-messages transports like Kimi
+  // Coding and GitHub Copilot Claude) remain gated by policy.preserveSignatures
+  // to avoid silently removing intentionally unsigned reasoning blocks.
+  const SIGNED_THINKING_PROVIDERS = new Set(["anthropic", "amazon-bedrock", "anthropic-vertex"]);
+  const providerRequiresSignedThinking = SIGNED_THINKING_PROVIDERS.has(params.provider ?? "");
+  const validatedThinkingSignatures =
+    providerRequiresSignedThinking || policy.preserveSignatures
+      ? stripInvalidThinkingSignatures(sanitizedImages)
+      : sanitizedImages;
   const droppedReasoning = policy.dropReasoningFromHistory
     ? dropReasoningFromHistory(validatedThinkingSignatures)
     : validatedThinkingSignatures;
