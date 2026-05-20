@@ -1,5 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  createGatewayStartupMetadataPluginIdScope,
+  isMetadataSnapshotScopedForGatewayStartup,
   resolveGatewayStartupPluginPlanFromRegistry,
   type GatewayStartupPluginPlan,
 } from "./channel-plugin-ids.js";
@@ -49,14 +51,26 @@ export type LoadPluginLookUpTableParams = {
 
 export function loadPluginLookUpTable(params: LoadPluginLookUpTableParams): PluginLookUpTable {
   const requestedSnapshotConfig = params.activationSourceConfig ?? params.config;
+  const pluginIdScope = createGatewayStartupMetadataPluginIdScope({
+    config: params.config,
+    ...(params.activationSourceConfig !== undefined
+      ? { activationSourceConfig: params.activationSourceConfig }
+      : {}),
+    env: params.env,
+  });
   const metadataSnapshot =
     params.metadataSnapshot &&
     isPluginMetadataSnapshotCompatible({
       snapshot: params.metadataSnapshot,
       config: requestedSnapshotConfig,
       env: params.env,
+      allowScopedSnapshot: true,
       workspaceDir: params.workspaceDir,
       index: params.index,
+    }) &&
+    isMetadataSnapshotScopedForGatewayStartup({
+      metadataSnapshot: params.metadataSnapshot,
+      pluginIdScope,
     })
       ? params.metadataSnapshot
       : loadPluginMetadataSnapshot({
@@ -64,6 +78,7 @@ export function loadPluginLookUpTable(params: LoadPluginLookUpTableParams): Plug
           workspaceDir: params.workspaceDir,
           env: params.env,
           ...(params.index ? { index: params.index } : {}),
+          pluginIdScope,
         });
   const { index, manifestRegistry } = metadataSnapshot;
   const startupPlanStartedAt = performance.now();
