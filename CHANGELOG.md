@@ -15,6 +15,8 @@ Docs: https://docs.openclaw.ai
 - Providers/OpenRouter: honor provider-level `params.provider` routing policy for OpenRouter requests, with model and agent params overriding the defaults. Thanks @amknight.
 
 ### Fixes
+ 
+- Agents/session-write-lock: extend the payload-less orphan-lock init grace from 5 s to 30 s. Fixes #80686. Thanks @wAngByg.
 
 - WhatsApp: update Baileys to `7.0.0-rc12`.
 - Approvals: route manual `/approve` decisions through the trusted approval runtime so active exec and plugin approvals no longer look unknown or expired.
