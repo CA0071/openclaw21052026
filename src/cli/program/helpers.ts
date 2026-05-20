@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { InvalidArgumentError, type Command } from "commander";
 
 export function collectOption(value: string, previous: string[] = []): string[] {
   return [...previous, value];
@@ -23,6 +23,18 @@ export function parsePositiveIntOrUndefined(value: unknown): number | undefined 
     return parsed;
   }
   return undefined;
+}
+
+export function parsePositiveIntegerOption(value: string): number {
+  const normalized = value.trim();
+  if (!/^[1-9]\d*$/u.test(normalized)) {
+    throw new InvalidArgumentError("Expected a positive integer.");
+  }
+  const parsed = Number(normalized);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new InvalidArgumentError("Expected a positive integer.");
+  }
+  return parsed;
 }
 
 export function resolveActionArgs(actionCommand?: Command): string[] {
