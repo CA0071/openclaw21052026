@@ -336,6 +336,9 @@ export function createLaneTextDeliverer(params: CreateLaneTextDelivererParams) {
         params.markDelivered();
         return result("preview-retained");
       }
+      if (!isFinal && stream.isActive?.()) {
+        return result("preview-updated");
+      }
       return undefined;
     }
 

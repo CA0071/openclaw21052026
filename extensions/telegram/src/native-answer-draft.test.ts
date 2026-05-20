@@ -35,7 +35,7 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     expect(sendMessageDraft).toHaveBeenCalledWith(123, expect.any(Number), "Hello", undefined);
   });
 
-  it("messageId returns undefined before stop, valid after", async () => {
+  it("messageId remains undefined after stop (no finalize), set after materialize", async () => {
     const { api } = createMockApi();
     const stream = createNativeTelegramAnswerDraftStream({
       api: api as never,
@@ -49,10 +49,30 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     expect(stream.messageId()).toBeUndefined();
 
     await stream.stop();
+    expect(stream.messageId()).toBeUndefined();
+
+    const messageId = await stream.materialize?.();
+    expect(messageId).toBe(42);
     expect(stream.messageId()).toBe(42);
   });
 
-  it("stop calls sendMessage to materialize the final message", async () => {
+  it("stop without finalize does not call sendMessage", async () => {
+    const { api, sendMessage, sendMessageDraft } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    stream.update("Partial answer");
+    await stream.flush();
+    expect(sendMessageDraft).toHaveBeenCalledTimes(1);
+
+    await stream.stop();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(stream.messageId()).toBeUndefined();
+  });
+
+  it("materialize calls sendMessage to persist the final message", async () => {
     const { api, sendMessage, sendMessageDraft } = createMockApi();
     const stream = createNativeTelegramAnswerDraftStream({
       api: api as never,
@@ -63,9 +83,10 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     await stream.flush();
     expect(sendMessageDraft).toHaveBeenCalledTimes(1);
 
-    await stream.stop();
+    const messageId = await stream.materialize?.();
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith(123, "Final answer", undefined);
+    expect(messageId).toBe(42);
     expect(stream.messageId()).toBe(42);
   });
 
@@ -181,7 +202,7 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     })!;
 
     stream.update("Reply text");
-    await stream.stop();
+    await stream.materialize?.();
 
     expect(sendMessage).toHaveBeenCalledWith(
       123,
@@ -253,7 +274,7 @@ describe("createNativeTelegramAnswerDraftStream", () => {
       parse_mode: "HTML",
     });
 
-    await stream.stop();
+    await stream.materialize?.();
     expect(sendMessage).toHaveBeenCalledWith(
       123,
       "<b>bold</b>",
@@ -271,7 +292,7 @@ describe("createNativeTelegramAnswerDraftStream", () => {
 
     stream.update("answer text");
     await stream.flush();
-    await stream.stop();
+    await stream.materialize?.();
 
     expect(stream.messageId()).toBe(42);
     expect(stream.lastDeliveredText?.()).toBe("answer text");
@@ -292,7 +313,7 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     })!;
 
     stream.update("Text for failed final");
-    await stream.stop();
+    await stream.materialize?.();
 
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("final sendMessage failed"));
     expect(stream.sendMayHaveLanded?.()).toBe(false);
@@ -314,9 +335,40 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     })!;
 
     stream.update("Text for ambiguous final");
-    await stream.stop();
+    await stream.materialize?.();
 
     expect(stream.sendMayHaveLanded?.()).toBe(true);
     expect(stream.messageId()).toBeUndefined();
+  });
+
+  it("isActive returns true while streaming, false after stop", async () => {
+    const { api } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    expect(stream.isActive?.()).toBe(true);
+
+    stream.update("Some text");
+    await stream.flush();
+    expect(stream.isActive?.()).toBe(true);
+
+    await stream.stop();
+    expect(stream.isActive?.()).toBe(false);
+  });
+
+  it("isActive returns false after materialize", async () => {
+    const { api } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+    })!;
+
+    expect(stream.isActive?.()).toBe(true);
+
+    stream.update("Final text");
+    await stream.materialize?.();
+    expect(stream.isActive?.()).toBe(false);
   });
 });

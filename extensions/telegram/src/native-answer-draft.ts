@@ -163,9 +163,9 @@ export function createNativeTelegramAnswerDraftStream(params: {
   });
   const { loop, update } = controls;
 
-  const stopAndMaterialize = async () => {
+  const stop = async (opts?: { finalize?: boolean }) => {
     await controls.stop();
-    if (typeof streamMessageId !== "number" && pendingFullText) {
+    if (opts?.finalize && typeof streamMessageId !== "number" && pendingFullText) {
       const rendered = params.renderText?.(pendingFullText) ?? { text: pendingFullText };
       await materializeFinalMessage(rendered.text, rendered.parseMode);
     }
@@ -196,7 +196,7 @@ export function createNativeTelegramAnswerDraftStream(params: {
   };
 
   const materialize = async (): Promise<number | undefined> => {
-    await stopAndMaterialize();
+    await stop({ finalize: true });
     return streamMessageId;
   };
 
@@ -210,10 +210,14 @@ export function createNativeTelegramAnswerDraftStream(params: {
     previewRevision: () => previewRevision,
     lastDeliveredText: () => lastDeliveredText,
     clear,
-    stop: stopAndMaterialize,
+    stop: async () => {
+      await stop();
+    },
     discard,
     materialize,
     forceNewMessage,
     sendMayHaveLanded: () => messageSendAttempted && typeof streamMessageId !== "number",
+    isActive: () =>
+      !streamState.stopped && !streamState.final && typeof streamMessageId !== "number",
   };
 }

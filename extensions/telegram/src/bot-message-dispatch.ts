@@ -1232,7 +1232,7 @@ export const dispatchTelegramMessage = async ({
       sendPayload,
       flushDraftLane,
       stopDraftLane: async (lane) => {
-        await lane.stream?.stop();
+        await (lane.stream?.materialize?.() ?? lane.stream?.stop());
       },
       clearDraftLane: async (lane) => {
         await lane.stream?.clear();
@@ -1538,7 +1538,7 @@ export const dispatchTelegramMessage = async ({
 
                     if (info.kind === "final") {
                       await rotateAnswerLaneAfterToolProgress();
-                      await answerLane.stream?.stop();
+                      await (answerLane.stream?.materialize?.() ?? answerLane.stream?.stop());
                       await reasoningLane.stream?.stop();
                       reasoningStepState.resetForNextStep();
                     }
