@@ -161,6 +161,8 @@ function isHistoricalRoutedSessionKey(value: string | undefined): boolean {
   if (!trimmed) {
     return false;
   }
+  const isPeerSessionMarker = (part: string | undefined): boolean =>
+    part === "direct" || part === "dm" || part === "group";
   const parts = trimmed.split(":");
   if (parts[0] !== "agent" || !parts[1]) {
     return false;
@@ -170,18 +172,13 @@ function isHistoricalRoutedSessionKey(value: string | undefined): boolean {
     return false;
   }
   if (parts.length === 4) {
-    return first === "direct" && Boolean(second);
+    return (first === "direct" || first === "dm") && Boolean(second);
   }
   if (parts.length >= 5) {
-    if (Boolean(first) && (second === "direct" || second === "group") && Boolean(third)) {
+    if (Boolean(first) && isPeerSessionMarker(second) && Boolean(third)) {
       return true;
     }
-    if (
-      Boolean(first) &&
-      Boolean(second) &&
-      (third === "direct" || third === "group") &&
-      Boolean(fourth)
-    ) {
+    if (Boolean(first) && Boolean(second) && isPeerSessionMarker(third) && Boolean(fourth)) {
       return true;
     }
   }
