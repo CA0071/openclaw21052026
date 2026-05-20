@@ -291,4 +291,49 @@ describe("buildEmbeddedCompactionRuntimeContext", () => {
       authProfileId: undefined,
     });
   });
+
+  it("uses configured default compaction.thinkingLevel for compaction runtime contexts", () => {
+    const result = buildEmbeddedCompactionRuntimeContext({
+      workspaceDir: "/tmp/workspace",
+      agentDir: "/tmp/agent",
+      config: {
+        agents: { defaults: { compaction: { thinkingLevel: "off" } } },
+      } as OpenClawConfig,
+      thinkLevel: "high",
+      useCompactionThinkingLevel: true,
+    });
+
+    expect(result.thinkLevel).toBe("off");
+  });
+
+  it("prefers per-agent compaction.thinkingLevel over default compaction thinking", () => {
+    const result = buildEmbeddedCompactionRuntimeContext({
+      workspaceDir: "/tmp/workspace",
+      agentDir: "/tmp/agent",
+      agentId: "worker",
+      config: {
+        agents: {
+          defaults: { compaction: { thinkingLevel: "off" } },
+          list: [{ id: "worker", compaction: { thinkingLevel: "low" } }],
+        },
+      } as OpenClawConfig,
+      thinkLevel: "high",
+      useCompactionThinkingLevel: true,
+    });
+
+    expect(result.thinkLevel).toBe("low");
+  });
+
+  it("keeps ordinary runtime contexts on the caller thinking level", () => {
+    const result = buildEmbeddedCompactionRuntimeContext({
+      workspaceDir: "/tmp/workspace",
+      agentDir: "/tmp/agent",
+      config: {
+        agents: { defaults: { compaction: { thinkingLevel: "off" } } },
+      } as OpenClawConfig,
+      thinkLevel: "high",
+    });
+
+    expect(result.thinkLevel).toBe("high");
+  });
 });
