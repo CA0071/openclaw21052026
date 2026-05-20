@@ -49,4 +49,10 @@ export type ProviderThinkingLevel = {
 export type ProviderThinkingProfile = {
   levels: ProviderThinkingLevel[] | ReadonlyArray<ProviderThinkingLevel>;
   defaultLevel?: ProviderThinkingLevelId | null;
+  /**
+   * Allows this provider profile to override stale runtime catalog rows that
+   * advertise `reasoning: false`. Explicit configured catalog opt-outs remain
+   * authoritative.
+   */
+  overridesRuntimeCatalogReasoningFalse?: boolean;
 };
