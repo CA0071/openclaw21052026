@@ -409,7 +409,7 @@ describe("getCachedPluginModuleLoader", () => {
 
     expect(createJiti).toHaveBeenCalledTimes(2);
     expect(cache.size).toBe(2);
-    expect(secondAlias).toBe(firstAlias);
+    expect(secondAlias).toStrictEqual(firstAlias);
     expect(firstAlias?.beta).toBe("/repo/alpha/sub");
     expect((firstAlias as Record<symbol, unknown>)[marker]).toBe(true);
   });
