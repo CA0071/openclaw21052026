@@ -414,6 +414,9 @@ function createGatewayStartupTrace() {
         last = now;
       }
     },
+    close() {
+      eventLoopDelay?.disable();
+    },
   };
 }
 
@@ -1663,6 +1666,7 @@ export async function startGatewayServer(
       startupTrace.detail("memory.post-ready", collectGatewayProcessMemoryUsageMb());
     }
   } catch (err) {
+    startupTrace.close();
     await closeOnStartupFailure();
     throw err;
   }
