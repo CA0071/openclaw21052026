@@ -9,7 +9,10 @@ import {
 import type { InstalledPluginIndex } from "../plugins/installed-plugin-index.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
 import { note } from "../terminal/note.js";
-import { maybeRepairPluginRegistryState } from "./doctor-plugin-registry.js";
+import {
+  detectPluginRegistryStateIssues,
+  maybeRepairPluginRegistryState,
+} from "./doctor-plugin-registry.js";
 import { DISABLE_PLUGIN_REGISTRY_MIGRATION_ENV } from "./doctor/shared/plugin-registry-migration.js";
 
 vi.mock("../terminal/note.js", () => ({
@@ -255,6 +258,104 @@ function expectedPluginIndexRecord(params: {
 }
 
 describe("maybeRepairPluginRegistryState", () => {
+  it("detects disabled plugin registry repair before any state writes", async () => {
+    const stateDir = makeTempDir();
+
+    await expect(
+      detectPluginRegistryStateIssues({
+        stateDir,
+        env: hermeticEnv({
+          [DISABLE_PLUGIN_REGISTRY_MIGRATION_ENV]: "1",
+        }),
+        config: {},
+        prompter: { shouldRepair: false },
+      }),
+    ).resolves.toStrictEqual([
+      {
+        kind: "disabled",
+        reason: `${DISABLE_PLUGIN_REGISTRY_MIGRATION_ENV} is set; skipping plugin registry repair.`,
+      },
+    ]);
+  });
+
+  it("detects stale registry state without repairing", async () => {
+    const stateDir = makeTempDir();
+    const pluginDir = path.join(stateDir, "plugins", "demo");
+    fs.mkdirSync(pluginDir, { recursive: true });
+
+    await expect(
+      detectPluginRegistryStateIssues({
+        stateDir,
+        candidates: [createCandidate(pluginDir)],
+        env: hermeticEnv(),
+        config: {},
+        prompter: { shouldRepair: false },
+      }),
+    ).resolves.toContainEqual(
+      expect.objectContaining({
+        kind: "migration",
+        action: "migrate",
+      }),
+    );
+  });
+
+  it("detects managed npm package issues without repairing", async () => {
+    const stateDir = makeTempDir();
+    const bundledDir = path.join(stateDir, "bundled", "google-meet");
+    fs.mkdirSync(bundledDir, { recursive: true });
+    const managed = createManagedNpmPlugin({
+      stateDir,
+      id: "google-meet",
+      packageName: "@openclaw/google-meet",
+      version: "2026.5.2",
+      peerDependencies: {
+        openclaw: ">=2026.5.2",
+      },
+    });
+    await writePersistedInstalledPluginIndex(createCurrentIndex(), { stateDir });
+
+    const issues = await detectPluginRegistryStateIssues({
+      stateDir,
+      candidates: [
+        createBundledCandidate({
+          rootDir: bundledDir,
+          id: "google-meet",
+          packageName: "@openclaw/google-meet",
+          version: "2026.5.3",
+        }),
+      ],
+      env: hermeticEnv(),
+      config: {
+        plugins: {
+          allow: ["google-meet"],
+          entries: {
+            "google-meet": {
+              enabled: true,
+              config: {},
+            },
+          },
+        },
+      },
+      prompter: { shouldRepair: false },
+    });
+
+    expect(issues).toContainEqual({
+      kind: "stale-managed-npm-bundled-plugin",
+      pluginId: "google-meet",
+      packageName: "@openclaw/google-meet",
+      packageDir: managed.packageDir,
+      version: "2026.5.2",
+    });
+    expect(issues).toContainEqual(
+      expect.objectContaining({
+        kind: "managed-npm-peer-link",
+        packageName: "@openclaw/google-meet",
+      }),
+    );
+    expect(fs.existsSync(managed.packageDir)).toBe(true);
+    expect(fs.existsSync(path.join(managed.packageDir, "node_modules", "openclaw"))).toBe(false);
+  });
+
   it("refreshes an existing registry during repair", async () => {
     const stateDir = makeTempDir();
     const pluginDir = path.join(stateDir, "plugins", "demo");
