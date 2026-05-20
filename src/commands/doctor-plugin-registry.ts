@@ -66,7 +66,30 @@ function readStringMap(value: unknown): Record<string, string> {
   return result;
 }
 
-function resolveManagedPluginNpmRoot(params: PluginRegistryDoctorRepairParams): string {
+export type PluginRegistryStateIssue =
+  | {
+      kind: "migration";
+      filePath: string;
+      action: "migrate";
+    }
+  | {
+      kind: "disabled";
+      reason: string;
+    }
+  | {
+      kind: "stale-managed-npm-bundled-plugin";
+      pluginId: string;
+      packageName: string;
+      packageDir: string;
+      version?: string;
+    }
+  | {
+      kind: "managed-npm-peer-link";
+      packageName: string;
+      reason: string;
+    };
+
+export function resolveManagedPluginNpmRoot(params: PluginRegistryDoctorRepairParams): string {
   return params.stateDir
     ? path.join(params.stateDir, "npm")
     : resolveDefaultPluginNpmDir(params.env);
@@ -92,7 +115,7 @@ function readPluginManifestId(packageDir: string): string | undefined {
   return typeof id === "string" && id.trim() ? id.trim() : undefined;
 }
 
-function listStaleManagedNpmBundledPlugins(
+export function listStaleManagedNpmBundledPlugins(
   params: PluginRegistryDoctorRepairParams,
 ): StaleManagedNpmBundledPlugin[] {
   const currentBundled = loadInstalledPluginIndex({
@@ -130,6 +153,48 @@ function listStaleManagedNpmBundledPlugins(
   }
 
   return stale;
+}
+
+export async function detectPluginRegistryStateIssues(
+  params: PluginRegistryDoctorRepairParams,
+): Promise<PluginRegistryStateIssue[]> {
+  const preflight = preflightPluginRegistryInstallMigration(params);
+  if (preflight.action === "disabled") {
+    return [
+      {
+        kind: "disabled",
+        reason: `${DISABLE_PLUGIN_REGISTRY_MIGRATION_ENV} is set; skipping plugin registry repair.`,
+      },
+    ];
+  }
+  const issues: PluginRegistryStateIssue[] = [];
+  if (preflight.action === "migrate") {
+    issues.push({
+      kind: "migration",
+      action: "migrate",
+      filePath: preflight.filePath,
+    });
+  }
+  for (const plugin of listStaleManagedNpmBundledPlugins(params)) {
+    issues.push({
+      kind: "stale-managed-npm-bundled-plugin",
+      pluginId: plugin.pluginId,
+      packageName: plugin.packageName,
+      packageDir: plugin.packageDir,
+      ...(plugin.version ? { version: plugin.version } : {}),
+    });
+  }
+  const peerAudit = await auditOpenClawPeerDependenciesInManagedNpmRoot({
+    npmRoot: resolveManagedPluginNpmRoot(params),
+  });
+  for (const issue of peerAudit.issues) {
+    issues.push({
+      kind: "managed-npm-peer-link",
+      packageName: issue.packageName,
+      reason: issue.reason,
+    });
+  }
+  return issues;
 }
 
 function removeManagedNpmDependency(params: {
@@ -298,6 +363,108 @@ async function loadInstallRecordsWithoutPluginIds(
     delete records[pluginId];
   }
   return records;
+}
+
+export type PluginRegistryStateRepairResult = {
+  config: OpenClawConfig;
+  changes: string[];
+  warnings: string[];
+};
+
+function staleManagedNpmPluginLine(plugin: StaleManagedNpmBundledPlugin): string {
+  return `${plugin.pluginId}: ${plugin.packageName}${plugin.version ? `@${plugin.version}` : ""}`;
+}
+
+export async function repairPluginRegistryState(
+  params: PluginRegistryDoctorRepairParams,
+): Promise<PluginRegistryStateRepairResult> {
+  const changes: string[] = [];
+  const warnings: string[] = [];
+  const preflight = preflightPluginRegistryInstallMigration(params);
+  warnings.push(...preflight.deprecationWarnings);
+  if (preflight.action === "disabled") {
+    warnings.push(
+      `${DISABLE_PLUGIN_REGISTRY_MIGRATION_ENV} is set; skipping plugin registry repair.`,
+    );
+    return { config: params.config, changes, warnings };
+  }
+
+  if (!params.prompter.shouldRepair) {
+    return { config: params.config, changes, warnings };
+  }
+
+  const staleManagedNpmBundledPlugins = listStaleManagedNpmBundledPlugins(params);
+  for (const plugin of staleManagedNpmBundledPlugins) {
+    removeManagedNpmDependency(plugin);
+  }
+  if (staleManagedNpmBundledPlugins.length > 0) {
+    changes.push(
+      [
+        "Removed stale managed npm plugin package(s) shadowing bundled plugins:",
+        ...staleManagedNpmBundledPlugins.map((plugin) => `- ${staleManagedNpmPluginLine(plugin)}`),
+      ].join("\n"),
+    );
+  }
+
+  const messages: { level: "info" | "warn"; message: string }[] = [];
+  const result = await relinkOpenClawPeerDependenciesInManagedNpmRoot({
+    npmRoot: resolveManagedPluginNpmRoot(params),
+    logger: {
+      info: (message) => messages.push({ level: "info", message }),
+      warn: (message) => messages.push({ level: "warn", message }),
+    },
+  });
+  if (result.repaired > 0) {
+    changes.push(
+      `Repaired OpenClaw host peer link(s) for ${result.repaired} managed npm plugin package(s).`,
+    );
+  }
+  const peerWarnings = messages
+    .filter((message) => message.level === "warn")
+    .map((message) => `- ${message.message}`);
+  if (peerWarnings.length > 0) {
+    warnings.push(
+      ["Could not repair all managed npm OpenClaw host peer links:", ...peerWarnings].join("\n"),
+    );
+  }
+
+  const migrationParams = {
+    ...params,
+    config: params.config,
+  };
+  if (preflight.action === "migrate") {
+    const migrated = await migratePluginRegistryForInstall(migrationParams);
+    if (migrated.migrated) {
+      const total = migrated.current.plugins.length;
+      const enabled = migrated.current.plugins.filter((plugin) => plugin.enabled).length;
+      changes.push(`Plugin registry rebuilt: ${enabled}/${total} enabled plugins indexed.`);
+    }
+    return { config: params.config, changes, warnings };
+  }
+
+  if (
+    preflight.action === "skip-existing" ||
+    staleManagedNpmBundledPlugins.length > 0 ||
+    result.repaired > 0
+  ) {
+    const index = await refreshPluginRegistry({
+      ...migrationParams,
+      reason: "migration",
+      ...(staleManagedNpmBundledPlugins.length > 0
+        ? {
+            installRecords: await loadInstallRecordsWithoutPluginIds(
+              params,
+              staleManagedNpmBundledPlugins.map((plugin) => plugin.pluginId),
+            ),
+          }
+        : {}),
+    });
+    const total = index.plugins.length;
+    const enabled = index.plugins.filter((plugin) => plugin.enabled).length;
+    changes.push(`Plugin registry refreshed: ${enabled}/${total} enabled plugins indexed.`);
+  }
+
+  return { config: params.config, changes, warnings };
 }
 
 export async function maybeRepairPluginRegistryState(
