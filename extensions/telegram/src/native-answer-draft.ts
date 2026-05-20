@@ -143,7 +143,7 @@ export function createNativeTelegramAnswerDraftStream(params: {
       }
       streamMessageId = Math.trunc(sentMessageId);
       streamVisibleSinceMs ??= Date.now();
-      lastDeliveredText = text;
+      lastDeliveredText = pendingFullText;
       return true;
     } catch (err) {
       if (isSafeToRetrySendError(err) || isTelegramClientRejection(err)) {

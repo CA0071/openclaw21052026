@@ -261,6 +261,22 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     );
   });
 
+  it("lastDeliveredText returns raw text after formatted finalization", async () => {
+    const { api } = createMockApi();
+    const stream = createNativeTelegramAnswerDraftStream({
+      api: api as never,
+      chatId: 123,
+      renderText: (text) => ({ text: `<b>${text}</b>`, parseMode: "HTML" }),
+    })!;
+
+    stream.update("answer text");
+    await stream.flush();
+    await stream.stop();
+
+    expect(stream.messageId()).toBe(42);
+    expect(stream.lastDeliveredText()).toBe("answer text");
+  });
+
   it("sendMayHaveLanded returns false after definitive sendMessage rejection", async () => {
     const sendMessageDraft = vi.fn(
       async (_chatId: unknown, _draftId: number, _text: string, _params?: unknown) => {},
