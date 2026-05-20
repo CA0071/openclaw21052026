@@ -7,6 +7,47 @@ import { URL } from "node:url";
 import { ensureDebugProxyCa } from "./ca.js";
 import type { DebugProxySettings } from "./env.js";
 import { getDebugProxyCaptureStore } from "./store.sqlite.js";
+const SENSITIVE_HEADER_NAMES = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "set-cookie",
+  "x-api-key",
+  "api-key",
+  "apikey",
+  "x-auth-token",
+  "auth-token",
+  "x-access-token",
+  "access-token",
+]);
+
+const SENSITIVE_HEADER_FRAGMENTS = [
+  "api-key",
+  "apikey",
+  "token",
+  "secret",
+  "password",
+  "credential",
+  "session",
+];
+
+export function redactHeaders(
+  headers: Record<string, string | string[] | undefined>,
+): Record<string, string | string[] | undefined> {
+  const result: Record<string, string | string[] | undefined> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.trim().toLowerCase();
+    if (!lower) {
+      result[name] = value;
+      continue;
+    }
+    const isSensitive =
+      SENSITIVE_HEADER_NAMES.has(lower) ||
+      SENSITIVE_HEADER_FRAGMENTS.some((fragment) => lower.includes(fragment));
+    result[name] = isSensitive ? "[REDACTED]" : value;
+  }
+  return result;
+}
 
 const TRUTHY_ENV = new Set(["1", "true", "yes", "on"]);
 
