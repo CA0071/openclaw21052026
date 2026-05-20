@@ -15,6 +15,24 @@ const codexOwner = {
   authProfilePrefixes: ["codex:", "codex-cli:", "openai-codex:"],
 };
 
+const anthropicOwner = {
+  id: "anthropic",
+  label: "Anthropic",
+  providerIds: ["anthropic", "claude-cli"],
+  runtimeIds: ["claude-cli"],
+  cliSessionKeys: ["claude-cli"],
+  authProfilePrefixes: ["anthropic:", "claude-cli:"],
+};
+
+const googleOwner = {
+  id: "google",
+  label: "Google",
+  providerIds: ["google", "google-gemini-cli", "google-vertex"],
+  runtimeIds: ["google-gemini-cli"],
+  cliSessionKeys: ["google-gemini-cli"],
+  authProfilePrefixes: ["google:", "google-gemini-cli:", "google-vertex:"],
+};
+
 describe("doctor session state provider routes", () => {
   it("skips plugin route-state scans for unrelated recovery metadata", () => {
     expect(
@@ -40,6 +58,16 @@ describe("doctor session state provider routes", () => {
           updatedAt: 1,
           modelProvider: "openai-codex",
           model: "gpt-5.4",
+        },
+      }),
+    ).toBe(true);
+
+    expect(
+      storeMayContainPluginSessionRouteState({
+        "agent:main:telegram:direct:2": {
+          sessionId: "session-claude",
+          updatedAt: 1,
+          agentRuntimeOverride: "claude-cli",
         },
       }),
     ).toBe(true);
@@ -103,6 +131,7 @@ describe("doctor session state provider routes", () => {
       fallbackNoticeActiveModel: "openai-codex/gpt-5.4",
       fallbackNoticeReason: "rate-limit",
       agentHarnessId: "codex",
+      agentRuntimeOverride: "codex",
       authProfileOverride: "openai-codex:default",
       authProfileOverrideSource: "auto",
       authProfileOverrideCompactionCount: 2,
@@ -135,6 +164,7 @@ describe("doctor session state provider routes", () => {
         ownerId: "codex",
         ownerLabel: "Codex",
         cliSessionKeys: ["codex-cli"],
+        runtimePinKeys: ["agentHarnessId", "agentRuntimeOverride"],
         reasons: [
           "auto model override",
           "runtime model state",
@@ -162,6 +192,7 @@ describe("doctor session state provider routes", () => {
     expect(entry.contextTokens).toBeUndefined();
     expect(entry.systemPromptReport).toBeUndefined();
     expect(entry.agentHarnessId).toBeUndefined();
+    expect(entry.agentRuntimeOverride).toBeUndefined();
     expect(entry.authProfileOverride).toBeUndefined();
     expect(entry.authProfileOverrideSource).toBeUndefined();
     expect(entry.authProfileOverrideCompactionCount).toBeUndefined();
@@ -229,12 +260,95 @@ describe("doctor session state provider routes", () => {
         [sessionKey]: {
           defaultProvider: "github-copilot",
           configuredModelRefs: ["github-copilot/gpt-5-mini", "openai-codex/gpt-5.4"],
-          runtime: "pi",
+          runtime: "codex",
         },
       },
     });
 
     expect(scan).toEqual({ repairs: [], manualReview: [] });
+  });
+
+  it.each([
+    { owner: anthropicOwner, runtime: "claude-cli", sessionId: "sess-claude-cli" },
+    { owner: googleOwner, runtime: "google-gemini-cli", sessionId: "sess-gemini-cli" },
+  ])("clears stale runtime override-only state for $runtime", ({ owner, runtime, sessionId }) => {
+    const sessionKey = `agent:main:telegram:direct:${runtime}`;
+    const entry: Record<string, unknown> = {
+      sessionId,
+      updatedAt: 1,
+      agentRuntimeOverride: runtime,
+    };
+
+    const scan = scanSessionRouteStateOwners({
+      owners: [owner],
+      store: { [sessionKey]: entry },
+      routes: {
+        [sessionKey]: {
+          defaultProvider: "openai",
+          configuredModelRefs: ["openai/gpt-5.5"],
+          runtime: "pi",
+        },
+      },
+    });
+
+    expect(scan.manualReview).toStrictEqual([]);
+    expect(scan.repairs).toEqual([
+      {
+        key: sessionKey,
+        ownerId: owner.id,
+        ownerLabel: owner.label,
+        cliSessionKeys: [runtime],
+        runtimePinKeys: ["agentRuntimeOverride"],
+        reasons: ["pinned runtime"],
+      },
+    ]);
+
+    expect(applySessionRouteStateRepair({ entry, repair: scan.repairs[0], now: 456 })).toBe(true);
+    expect(entry.sessionId).toBe(sessionId);
+    expect(entry.updatedAt).toBe(456);
+    expect(entry.agentRuntimeOverride).toBeUndefined();
+  });
+
+  it("clears stale CLI runtime pins even when the provider still matches", () => {
+    const sessionKey = "agent:main:telegram:direct:same-provider";
+    const entry: Record<string, unknown> = {
+      sessionId: "sess-anthropic-pi",
+      updatedAt: 1,
+      modelProvider: "anthropic",
+      model: "claude-opus-4-7",
+      agentRuntimeOverride: "claude-cli",
+    };
+
+    const scan = scanSessionRouteStateOwners({
+      owners: [anthropicOwner],
+      store: { [sessionKey]: entry },
+      routes: {
+        [sessionKey]: {
+          defaultProvider: "anthropic",
+          configuredModelRefs: ["anthropic/claude-opus-4-7"],
+          runtime: "pi",
+        },
+      },
+    });
+
+    expect(scan.manualReview).toStrictEqual([]);
+    expect(scan.repairs).toEqual([
+      {
+        key: sessionKey,
+        ownerId: "anthropic",
+        ownerLabel: "Anthropic",
+        cliSessionKeys: ["claude-cli"],
+        runtimePinKeys: ["agentRuntimeOverride"],
+        reasons: ["pinned runtime"],
+      },
+    ]);
+
+    expect(applySessionRouteStateRepair({ entry, repair: scan.repairs[0], now: 789 })).toBe(true);
+    expect(entry.sessionId).toBe("sess-anthropic-pi");
+    expect(entry.updatedAt).toBe(789);
+    expect(entry.modelProvider).toBe("anthropic");
+    expect(entry.model).toBe("claude-opus-4-7");
+    expect(entry.agentRuntimeOverride).toBeUndefined();
   });
 
   it("keeps owner CLI state when owner runtime is still configured", () => {
@@ -244,6 +358,7 @@ describe("doctor session state provider routes", () => {
       updatedAt: 1,
       modelProvider: "codex-cli",
       model: "gpt-5.5",
+      agentRuntimeOverride: "codex-cli",
       cliSessionBindings: {
         "codex-cli": { sessionId: "codex-cli-session" },
       },
