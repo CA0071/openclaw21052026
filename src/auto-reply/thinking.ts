@@ -152,6 +152,10 @@ function appendProfileLevel(profile: ResolvedThinkingProfile, id: ThinkLevel) {
   profile.levels = profile.levels.toSorted((a, b) => a.rank - b.rank);
 }
 
+function shouldProviderProfileOverrideCatalogOptOut(provider: string): boolean {
+  return provider === "openai" || provider === "openai-codex";
+}
+
 export function resolveThinkingProfile(params: {
   provider?: string | null;
   model?: string | null;
@@ -166,9 +170,6 @@ export function resolveThinkingProfile(params: {
     modelId: context.modelId,
     reasoning: context.reasoning,
   };
-  if (context.reasoning === false) {
-    return buildOffOnlyThinkingProfile();
-  }
   const pluginProfile = resolveProviderThinkingProfile({
     provider: context.normalizedProvider,
     context: providerContext,
@@ -176,8 +177,16 @@ export function resolveThinkingProfile(params: {
   if (pluginProfile) {
     const normalized = normalizeThinkingProfile(pluginProfile);
     if (normalized.levels.length > 0) {
-      return normalized;
+      if (
+        context.reasoning !== false ||
+        shouldProviderProfileOverrideCatalogOptOut(context.normalizedProvider)
+      ) {
+        return normalized;
+      }
     }
+  }
+  if (context.reasoning === false) {
+    return buildOffOnlyThinkingProfile();
   }
 
   const defaultLevel = resolveProviderDefaultThinkingLevel({
