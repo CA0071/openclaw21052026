@@ -229,8 +229,11 @@ describe("channel registry pinning", () => {
     expect(adapter).toBe(outboundAdapter);
   });
 
-  it("loadChannelOutboundAdapter falls back to active registry when pinned setup entry cannot send", async () => {
-    const outboundAdapter = { sendText: async () => ({ messageId: "1" }) };
+  it("loadChannelOutboundAdapter does not fall back to active registry when pinned entry exists", async () => {
+    // Regression test for #84568: when the pinned registry has an entry for a
+    // channel (even without an outbound adapter), the active registry must NOT
+    // be consulted. The active registry is unstable and may lack the outbound
+    // adapter after a post-boot registry replacement.
     const startup = createEmptyPluginRegistry();
     startup.channels = [
       {
@@ -243,7 +246,11 @@ describe("channel registry pinning", () => {
     replacement.channels = [
       {
         pluginId: "discord",
-        plugin: { id: "discord", meta: {}, outbound: outboundAdapter },
+        plugin: {
+          id: "discord",
+          meta: {},
+          outbound: { sendText: async () => ({ messageId: "1" }) },
+        },
         source: "runtime",
       },
     ] as never;
@@ -252,7 +259,32 @@ describe("channel registry pinning", () => {
     pinActivePluginChannelRegistry(startup);
     setActivePluginRegistry(replacement);
 
+    // Pinned has discord (without outbound) → must NOT fall back to active.
     const adapter = await loadChannelOutboundAdapter("discord");
+    expect(adapter).toBeUndefined();
+  });
+
+  it("loadChannelOutboundAdapter resolves dynamically registered channels from active registry", async () => {
+    // Channels registered after startup (e.g. discordVoice, registered when a
+    // voice connection is established) do not exist in the pinned registry.
+    // They should be resolved from the active registry.
+    const outboundAdapter = { send: async () => ({ messageId: "1" }) };
+    const startup = createEmptyPluginRegistry();
+    const replacement = createEmptyPluginRegistry();
+    replacement.channels = [
+      {
+        pluginId: "discordVoice",
+        plugin: { id: "discordVoice", meta: {}, outbound: outboundAdapter },
+        source: "runtime",
+      },
+    ] as never;
+
+    setActivePluginRegistry(startup);
+    pinActivePluginChannelRegistry(startup);
+    setActivePluginRegistry(replacement);
+
+    // Pinned has no discordVoice → falls through to active → found.
+    const adapter = await loadChannelOutboundAdapter("discordVoice");
     expect(adapter).toBe(outboundAdapter);
   });
 
