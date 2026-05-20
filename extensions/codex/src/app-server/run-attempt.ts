@@ -2079,6 +2079,12 @@ export async function runCodexAppServerAttempt(
       armCompletionWatchOnResponse = true;
       markCurrentTurnRequestProgress();
       turnCrossedToolHandoff = true;
+      const toolProgressDetailMode = resolveCodexToolProgressDetailMode(params.toolProgressDetail);
+      const toolPlanAnnouncementInput = {
+        toolName: call.tool,
+        ...(isJsonObject(call.arguments) ? { args: call.arguments } : {}),
+      };
+      await projector?.announceToolPlanForTool(toolPlanAnnouncementInput);
       pendingOpenClawDynamicToolCompletionIds.add(call.callId);
       trajectoryRecorder?.recordEvent("tool.call", {
         threadId: call.threadId,
@@ -2103,7 +2109,6 @@ export async function runCodexAppServerAttempt(
         sessionId: params.sessionId,
         sessionKey: params.sessionKey,
       });
-      const toolProgressDetailMode = resolveCodexToolProgressDetailMode(params.toolProgressDetail);
       const toolMeta = inferCodexDynamicToolMeta(call, toolProgressDetailMode);
       const toolArgs = sanitizeCodexToolArguments(call.arguments);
       const shouldEmitDynamicToolProgress = shouldEmitTranscriptToolProgress(call.tool, toolArgs);
@@ -2141,6 +2146,8 @@ export async function runCodexAppServerAttempt(
         }
       });
       try {
+        const sourceReplyPayloadCountBefore =
+          toolBridge.telemetry.messagingToolSourceReplyPayloads.length;
         const response = await handleDynamicToolCallWithTimeout({
           call,
           toolBridge,
@@ -2156,6 +2163,20 @@ export async function runCodexAppServerAttempt(
             });
           },
         });
+        if (
+          toolBridge.telemetry.messagingToolSourceReplyPayloads.length >
+          sourceReplyPayloadCountBefore
+        ) {
+          await projector?.completeToolPlanAnnouncementDeliveryForTool({
+            input: toolPlanAnnouncementInput,
+            delivered: true,
+          });
+        } else {
+          await projector?.completeToolPlanAnnouncementDeliveryForTool({
+            input: toolPlanAnnouncementInput,
+            delivered: false,
+          });
+        }
         const protocolResponse = toCodexDynamicToolProtocolResponse(response);
         trajectoryRecorder?.recordEvent("tool.result", {
           threadId: call.threadId,
@@ -2204,6 +2225,10 @@ export async function runCodexAppServerAttempt(
         }
         return protocolResponse as JsonValue;
       } catch (error) {
+        await projector?.completeToolPlanAnnouncementDeliveryForTool({
+          input: toolPlanAnnouncementInput,
+          delivered: false,
+        });
         if (
           !terminalDiagnosticObserved &&
           !hasPendingDynamicToolTerminalDiagnostic({

@@ -16,6 +16,9 @@ import {
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  buildCodexPlanAnnouncementText,
+  buildCodexPlanAnnouncementTextFromParts,
+  buildCodexToolPlanAnnouncementText,
   CodexAppServerEventProjector,
   type CodexAppServerEventProjectorOptions,
   type CodexAppServerToolTelemetry,
@@ -262,6 +265,403 @@ function turnCompleted(items: unknown[] = []): ProjectorNotification {
 }
 
 describe("CodexAppServerEventProjector", () => {
+  it("delivers a concise Codex tool plan announcement before native tool progress", async () => {
+    const onBlockReply = vi.fn();
+    const onBlockReplyFlush = vi.fn();
+    const onRunAgentEvent = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      onBlockReply,
+      onBlockReplyFlush,
+      onAgentEvent: onRunAgentEvent,
+    });
+    await projector.handleNotification(
+      forCurrentTurn("turn/plan/updated", {
+        plan: [
+          { step: "inspect the Codex app-server tool path", status: "completed" },
+          { step: "make the chat announcement exact", status: "in_progress" },
+          { step: "run focused Codex runtime tests", status: "pending" },
+        ],
+      }),
+    );
+    const postPlanEventIndex = onRunAgentEvent.mock.calls.length;
+
+    await projector.handleNotification(
+      forCurrentTurn("item/started", {
+        item: {
+          type: "commandExecution",
+          id: "cmd-1",
+          command: "pnpm test",
+          status: "inProgress",
+        },
+      }),
+    );
+
+    expect(onBlockReply).toHaveBeenCalledWith({
+      text:
+        "I'll check the relevant state, handle the requested changes, " +
+        "and verify the result, then report back here.",
+      isStatusNotice: true,
+    });
+    expect(onBlockReply.mock.invocationCallOrder[0]).toBeLessThan(
+      onBlockReplyFlush.mock.invocationCallOrder[0],
+    );
+    expect(onBlockReplyFlush.mock.invocationCallOrder[0]).toBeLessThan(
+      onRunAgentEvent.mock.invocationCallOrder[postPlanEventIndex],
+    );
+
+    await projector.handleNotification(
+      forCurrentTurn("item/started", {
+        item: {
+          type: "webSearch",
+          id: "search-1",
+          query: "OpenClaw docs",
+          status: "inProgress",
+        },
+      }),
+    );
+
+    expect(onBlockReply).toHaveBeenCalledTimes(1);
+    expect(projector.buildResult(buildEmptyToolTelemetry()).replayMetadata).toEqual({
+      hadPotentialSideEffects: true,
+      replaySafe: false,
+    });
+  });
+
+  it("prefers Codex's chat-ready plan explanation over mechanical plan steps", async () => {
+    const onBlockReply = vi.fn();
+    const onAgentEvent = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      onBlockReply,
+      onAgentEvent,
+    });
+    await projector.handleNotification(
+      forCurrentTurn("turn/plan/updated", {
+        explanation:
+          "I'll check your Beszel and Uptime Kuma instances to make sure nothing looks dead or dying.",
+        plan: [
+          { step: "load monitoring credentials", status: "pending" },
+          { step: "query health endpoints", status: "pending" },
+        ],
+      }),
+    );
+
+    expect(onBlockReply).toHaveBeenCalledWith({
+      text: "I'll check your Beszel and Uptime Kuma instances to make sure nothing looks dead or dying.",
+      isStatusNotice: true,
+    });
+    expect(onBlockReply.mock.invocationCallOrder[0]).toBeLessThan(
+      onAgentEvent.mock.invocationCallOrder[0],
+    );
+    expect(findAgentEvent(onAgentEvent, { stream: "plan" }).data.steps).toEqual([
+      "load monitoring credentials (pending)",
+      "query health endpoints (pending)",
+    ]);
+
+    await projector.handleNotification(
+      forCurrentTurn("item/started", {
+        item: {
+          type: "webSearch",
+          id: "search-1",
+          query: "monitoring",
+          status: "inProgress",
+        },
+      }),
+    );
+
+    expect(onBlockReply).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to exact first action when Codex has not emitted a plan", async () => {
+    const onBlockReply = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      onBlockReply,
+    });
+
+    await projector.handleNotification(
+      forCurrentTurn("item/started", {
+        item: {
+          type: "webSearch",
+          id: "search-1",
+          query: "OpenClaw Telegram forum topics",
+          status: "inProgress",
+        },
+      }),
+    );
+
+    expect(onBlockReply).toHaveBeenCalledWith({
+      text: "I'll look up the relevant information, then answer here.",
+      isStatusNotice: true,
+    });
+  });
+
+  it("refreshes streamed step-only plan announcements until the first tool starts", async () => {
+    const onBlockReply = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      onBlockReply,
+    });
+
+    await projector.handleNotification(
+      forCurrentTurn("item/plan/delta", { itemId: "plan-1", delta: "Inspect code" }),
+    );
+    await projector.handleNotification(
+      forCurrentTurn("item/plan/delta", { itemId: "plan-1", delta: "\nRun focused tests" }),
+    );
+    await projector.handleNotification(
+      forCurrentTurn("item/started", {
+        item: {
+          type: "commandExecution",
+          id: "cmd-1",
+          command: "pnpm test",
+          status: "inProgress",
+        },
+      }),
+    );
+
+    expect(onBlockReply).toHaveBeenCalledWith({
+      text: "I'll check the relevant state and verify the result, then report back here.",
+      isStatusNotice: true,
+    });
+  });
+
+  it("keeps Codex plan announcement copy exact, short, and redacted", () => {
+    const messages = [
+      buildCodexPlanAnnouncementText([
+        "inspect the Codex app-server runtime path",
+        "patch the announcement copy",
+        "run focused tests",
+      ]),
+      buildCodexPlanAnnouncementTextFromParts({
+        explanation:
+          "I'll check your Beszel and Uptime Kuma instances to make sure nothing looks dead or dying.",
+        steps: ["load monitoring credentials", "query health endpoints"],
+      }),
+      buildCodexPlanAnnouncementText([
+        "run OPENAI_API_KEY=sk-proj-plain-secret-value-12345 pnpm test",
+      ]),
+      buildCodexToolPlanAnnouncementText({
+        toolName: "bash",
+        meta: "pnpm test",
+      }),
+      buildCodexToolPlanAnnouncementText({ toolName: "read", meta: "README.md" }),
+      buildCodexToolPlanAnnouncementText({ toolName: "apply_patch", meta: "src/app.ts" }),
+      buildCodexToolPlanAnnouncementText("web_search"),
+      buildCodexToolPlanAnnouncementText("custom_tool"),
+      buildCodexToolPlanAnnouncementText({
+        toolName: "bash",
+        meta: "OPENAI_API_KEY=sk-proj-plain-secret-value-12345 pnpm test",
+      }),
+    ].filter((message): message is string => Boolean(message));
+
+    expect(messages).toContain(
+      "I'll check the relevant state, handle the requested changes, and verify the result, then report back here.",
+    );
+    expect(messages).toContain(
+      "I'll check your Beszel and Uptime Kuma instances to make sure nothing looks dead or dying.",
+    );
+    expect(messages).toContain("I'll check the relevant local state, then report the result here.");
+    expect(messages).toContain("I'll inspect the relevant context, then answer here.");
+    expect(messages).toContain("I'll make the planned change, then summarize it here.");
+    expect(messages).toContain("I'll look up the relevant information, then answer here.");
+
+    for (const message of messages) {
+      const sentenceCount = message.split(/[.!?]+/).filter((part) => part.trim()).length;
+      expect(sentenceCount).toBeLessThanOrEqual(2);
+      expect(message).not.toMatch(/\b(needed|handle this|continue with the request)\b/u);
+      expect(message).not.toContain("continue with the request");
+      expect(message).not.toContain("sk-proj-plain-secret-value-12345");
+      expect(message).not.toContain("README.md");
+      expect(message).not.toContain("src/app.ts");
+    }
+  });
+
+  it("does not announce before Codex messaging tool sends", async () => {
+    const onBlockReply = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      onBlockReply,
+    });
+
+    await projector.announceToolPlanForTool({ toolName: "message", args: { action: "send" } });
+
+    expect(onBlockReply).not.toHaveBeenCalled();
+  });
+
+  it("does not let ordinary messaging sends suppress later automatic announcements", async () => {
+    const onBlockReply = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      onBlockReply,
+    });
+
+    const messageSend = { toolName: "message", args: { action: "send" } };
+    await projector.announceToolPlanForTool(messageSend);
+    await projector.completeToolPlanAnnouncementDeliveryForTool({
+      input: messageSend,
+      delivered: true,
+    });
+    await projector.announceToolPlanForTool("web_search");
+
+    expect(onBlockReply).toHaveBeenCalledWith({
+      text: "I'll look up the relevant information, then answer here.",
+      isStatusNotice: true,
+    });
+  });
+
+  it("does not duplicate automatic fallback after confirmed source reply delivery", async () => {
+    const onBlockReply = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      sourceReplyDeliveryMode: "message_tool_only",
+      onBlockReply,
+    });
+
+    const messageSend = { toolName: "message", args: { action: "send" } };
+    await projector.announceToolPlanForTool(messageSend);
+    await projector.completeToolPlanAnnouncementDeliveryForTool({
+      input: messageSend,
+      delivered: true,
+    });
+    await projector.announceToolPlanForTool("web_search");
+
+    expect(onBlockReply).not.toHaveBeenCalled();
+  });
+
+  it("uses fallback automatic announcements after unconfirmed messaging sends", async () => {
+    const onBlockReply = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      sourceReplyDeliveryMode: "message_tool_only",
+      onBlockReply,
+    });
+
+    const messageSend = { toolName: "message", args: { action: "send" } };
+    await projector.announceToolPlanForTool(messageSend);
+    await projector.announceToolPlanForTool("web_search");
+
+    expect(onBlockReply).not.toHaveBeenCalled();
+    await projector.completeToolPlanAnnouncementDeliveryForTool({
+      input: messageSend,
+      delivered: false,
+    });
+
+    expect(onBlockReply).toHaveBeenCalledWith({
+      text: "I'll look up the relevant information, then answer here.",
+      isStatusNotice: true,
+    });
+  });
+
+  it("uses fallback automatic announcements before non-send messaging tool actions", async () => {
+    const onBlockReply = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      sourceReplyDeliveryMode: "message_tool_only",
+      onBlockReply,
+    });
+
+    await projector.announceToolPlanForTool({ toolName: "message", args: { action: "read" } });
+
+    expect(onBlockReply).toHaveBeenCalledWith({
+      text: "I'll check the chat state, then answer here.",
+      isStatusNotice: true,
+    });
+    expect(projector.buildResult(buildEmptyToolTelemetry()).replayMetadata).toEqual({
+      hadPotentialSideEffects: true,
+      replaySafe: false,
+    });
+  });
+
+  it("keeps plan explanation automatic delivery owned by message tool when source delivery is message-tool-only", async () => {
+    const onBlockReply = vi.fn();
+    const onAgentEvent = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      sourceReplyDeliveryMode: "message_tool_only",
+      onBlockReply,
+      onAgentEvent,
+    });
+
+    await projector.handleNotification(
+      forCurrentTurn("turn/plan/updated", {
+        explanation: "I'll check Beszel and Uptime Kuma health now.",
+        plan: [{ step: "query monitoring state", status: "in_progress" }],
+      }),
+    );
+
+    expect(onBlockReply).not.toHaveBeenCalled();
+    expect(onAgentEvent).not.toHaveBeenCalled();
+
+    projector.markToolPlanAnnouncementDelivered();
+
+    expect(findAgentEvent(onAgentEvent, { stream: "plan" }).data.steps).toEqual([
+      "query monitoring state (in_progress)",
+    ]);
+    expect(projector.buildResult(buildEmptyToolTelemetry()).replayMetadata).toEqual({
+      hadPotentialSideEffects: true,
+      replaySafe: false,
+    });
+  });
+
+  it("uses fallback automatic announcements in message-tool-only turns when Codex skips message first", async () => {
+    const onBlockReply = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      sourceReplyDeliveryMode: "message_tool_only",
+      onBlockReply,
+    });
+
+    await projector.announceToolPlanForTool("web_search");
+
+    expect(onBlockReply).toHaveBeenCalledWith({
+      text: "I'll look up the relevant information, then answer here.",
+      isStatusNotice: true,
+    });
+    expect(projector.buildResult(buildEmptyToolTelemetry()).replayMetadata).toEqual({
+      hadPotentialSideEffects: true,
+      replaySafe: false,
+    });
+  });
+
+  it("delivers the acknowledgement before deferred verbose plan steps in message-tool-only fallback", async () => {
+    const onBlockReply = vi.fn();
+    const onAgentEvent = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      sourceReplyDeliveryMode: "message_tool_only",
+      onBlockReply,
+      onAgentEvent,
+    });
+
+    await projector.handleNotification(
+      forCurrentTurn("turn/plan/updated", {
+        explanation: "I'll prepare the Proxmox template and Telegram test setup.",
+        plan: [
+          { step: "check Proxmox template prerequisites", status: "in_progress" },
+          { step: "set up Telegram test credentials", status: "pending" },
+        ],
+      }),
+    );
+
+    expect(onAgentEvent).not.toHaveBeenCalled();
+
+    await projector.announceToolPlanForTool("bash");
+
+    expect(onBlockReply).toHaveBeenCalledWith({
+      text: "I'll prepare the Proxmox template and Telegram test setup.",
+      isStatusNotice: true,
+    });
+    expect(findAgentEvent(onAgentEvent, { stream: "plan" }).data.steps).toEqual([
+      "check Proxmox template prerequisites (in_progress)",
+      "set up Telegram test credentials (pending)",
+    ]);
+    expect(onBlockReply.mock.invocationCallOrder[0]).toBeLessThan(
+      onAgentEvent.mock.invocationCallOrder[0],
+    );
+  });
+
   it("projects assistant deltas and usage into embedded attempt results", async () => {
     const { onAssistantMessageStart, onPartialReply, projector } =
       await createProjectorWithAssistantHooks();

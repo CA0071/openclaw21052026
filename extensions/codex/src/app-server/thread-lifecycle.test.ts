@@ -15,7 +15,10 @@ function createAttemptParams(params: {
   authProfileProviders?: Record<string, string>;
   bootstrapContextMode?: "full" | "lightweight";
   bootstrapContextRunKind?: "default" | "heartbeat" | "cron";
+  disableMessageTool?: boolean;
   images?: EmbeddedRunAttemptParams["images"];
+  silentExpected?: boolean;
+  sourceReplyDeliveryMode?: EmbeddedRunAttemptParams["sourceReplyDeliveryMode"];
 }): EmbeddedRunAttemptParams {
   const authProfileProviders =
     params.authProfileProviders ??
@@ -32,6 +35,13 @@ function createAttemptParams(params: {
       ? { bootstrapContextRunKind: params.bootstrapContextRunKind }
       : {}),
     ...(params.images ? { images: params.images } : {}),
+    ...(params.disableMessageTool !== undefined
+      ? { disableMessageTool: params.disableMessageTool }
+      : {}),
+    ...(params.silentExpected !== undefined ? { silentExpected: params.silentExpected } : {}),
+    ...(params.sourceReplyDeliveryMode
+      ? { sourceReplyDeliveryMode: params.sourceReplyDeliveryMode }
+      : {}),
     authProfileStore: {
       version: 1,
       profiles: Object.fromEntries(
@@ -66,6 +76,41 @@ describe("Codex app-server native code mode config", () => {
     expect(instructions).toContain(
       "Use OpenClaw `sessions_spawn` only for OpenClaw or ACP delegation.",
     );
+  });
+
+  it("instructs Codex to make tool-start acknowledgements specific and persona-shaped", () => {
+    const instructions = buildDeveloperInstructions(createAttemptParams({ provider: "openai" }));
+
+    expect(instructions).toContain("chat-ready acknowledgement");
+    expect(instructions).toContain("specific to the user's request");
+    expect(instructions).toContain("summarizing the overall user-facing work");
+    expect(instructions).toContain("Do not describe implementation mechanics");
+    expect(instructions).toContain("file paths");
+    expect(instructions).toContain("log excerpts");
+    expect(instructions).toContain("SOUL.md");
+    expect(instructions).toContain("Beszel and Uptime Kuma");
+    expect(instructions).toContain("Do not say generic things");
+  });
+
+  it("routes tool-start acknowledgements through the message tool for message-tool-only turns", () => {
+    const instructions = buildDeveloperInstructions(
+      createAttemptParams({
+        provider: "openai",
+        sourceReplyDeliveryMode: "message_tool_only",
+      }),
+    );
+
+    expect(instructions).toContain("To send a visible message, use the `message` tool.");
+    expect(instructions).toContain("make your first tool call `message`");
+    expect(instructions).toContain("with that exact acknowledgement");
+  });
+
+  it("omits tool-start acknowledgement instructions for silent turns", () => {
+    const instructions = buildDeveloperInstructions(
+      createAttemptParams({ provider: "openai", silentExpected: true }),
+    );
+
+    expect(instructions).not.toContain("chat-ready acknowledgement");
   });
 
   it("summarizes deferred dynamic tool names in developer instructions", () => {

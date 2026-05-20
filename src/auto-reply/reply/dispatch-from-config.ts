@@ -93,6 +93,7 @@ import {
 import type { BlockReplyContext } from "../get-reply-options.types.js";
 import {
   getReplyPayloadMetadata,
+  isReplyPayloadStatusNotice,
   markReplyPayloadAsTtsSupplement,
   type ReplyPayload,
 } from "../reply-payload.js";
@@ -186,7 +187,7 @@ function formatSuppressedReplyPayloadForLog(reply: ReplyPayload): string {
 async function maybeApplyTtsToReplyPayload(
   params: Parameters<Awaited<ReturnType<typeof loadTtsRuntime>>["maybeApplyTtsToPayload"]>[0],
 ) {
-  if (params.payload.isCompactionNotice || params.payload.isFallbackNotice) {
+  if (isReplyPayloadStatusNotice(params.payload)) {
     return params.payload;
   }
   if (
@@ -1409,6 +1410,7 @@ export async function dispatchReplyFromConfig(
 
     const toolStartStatusesSent = new Set<string>();
     let toolStartStatusCount = 0;
+    let lastSentPlanUpdateKey: string | undefined;
     const normalizeWorkingLabel = (label: string) => {
       const collapsed = label.replace(/\s+/g, " ").trim();
       if (collapsed.length <= 80) {
@@ -1416,19 +1418,24 @@ export async function dispatchReplyFromConfig(
       }
       return `${collapsed.slice(0, 77).trimEnd()}...`;
     };
-    const formatPlanUpdateText = (payload: { explanation?: string; steps?: string[] }) => {
-      const explanation = payload.explanation?.replace(/\s+/g, " ").trim();
-      const steps = (payload.steps ?? [])
-        .map((step) => step.replace(/\s+/g, " ").trim())
-        .filter(Boolean);
-      const parts: string[] = [];
-      if (explanation) {
-        parts.push(explanation);
-      }
-      if (steps.length > 0) {
-        parts.push(steps.map((step, index) => `${index + 1}. ${step}`).join("\n"));
-      }
-      return parts.join("\n\n").trim() || "Planning next steps.";
+    const normalizePlanUpdateSteps = (steps: string[] | undefined) =>
+      (steps ?? []).map((step) => step.replace(/\s+/g, " ").trim()).filter(Boolean);
+    const stripPlanStatusSuffix = (step: string) =>
+      step.replace(
+        /\s+\((?:pending|in_?progress|running|completed|complete|done|failed|error|cancelled|canceled)\)$/i,
+        "",
+      );
+    const buildPlanUpdateKey = (steps: string[] | undefined) => {
+      const normalizedSteps = normalizePlanUpdateSteps(steps);
+      return normalizedSteps.length > 0
+        ? normalizedSteps.map(stripPlanStatusSuffix).join("\n")
+        : undefined;
+    };
+    const formatPlanUpdateText = (payload: { steps?: string[] }) => {
+      const steps = normalizePlanUpdateSteps(payload.steps);
+      return steps.length > 0
+        ? steps.map((step, index) => `${index + 1}. ${step}`).join("\n")
+        : undefined;
     };
     const maybeSendWorkingStatus = async (label: string): Promise<void> => {
       if (shouldSuppressProgressDelivery()) {
@@ -1459,23 +1466,31 @@ export async function dispatchReplyFromConfig(
     const sendPlanUpdate = async (payload: {
       explanation?: string;
       steps?: string[];
-    }): Promise<void> => {
+    }): Promise<boolean> => {
       if (
         shouldSuppressProgressDelivery() ||
         !shouldEmitVerboseProgress() ||
         !shouldSendVerboseProgressMessages
       ) {
-        return;
+        return false;
       }
-      const replyPayload: ReplyPayload = {
-        text: formatPlanUpdateText(payload),
-      };
+      const text = formatPlanUpdateText(payload);
+      if (!text) {
+        return false;
+      }
+      const planUpdateKey = buildPlanUpdateKey(payload.steps);
+      if (planUpdateKey && planUpdateKey === lastSentPlanUpdateKey) {
+        return false;
+      }
+      lastSentPlanUpdateKey = planUpdateKey;
+      const replyPayload: ReplyPayload = { text };
       if (shouldRouteToOriginating) {
         await sendPayloadAsync(replyPayload, undefined, false);
-        return;
+        return true;
       }
       markInboundDedupeReplayUnsafe();
       dispatcher.sendToolResult(replyPayload);
+      return true;
     };
     const summarizeApprovalLabel = (payload: {
       status?: string;
@@ -1691,8 +1706,11 @@ export async function dispatchReplyFromConfig(
           },
           onPlanUpdate: async (payload) => {
             markProgress();
-            markInboundDedupeReplayUnsafe();
-            if (shouldForwardProgressCallback({ forwardWhenSourceDeliverySuppressed: true })) {
+            if (
+              shouldForwardProgressCallback({ forwardWhenSourceDeliverySuppressed: true }) &&
+              onPlanUpdateFromReplyOptions
+            ) {
+              markInboundDedupeReplayUnsafe();
               await onPlanUpdateFromReplyOptions?.(payload);
             }
             if (payload.phase !== "update" || shouldSuppressDefaultToolProgressMessages()) {
@@ -1755,7 +1773,7 @@ export async function dispatchReplyFromConfig(
               // Accumulate block text for TTS generation after streaming.
               // Exclude status notices — they are informational UI signals
               // and must not be synthesised into the spoken reply.
-              const isStatusNotice = payload.isCompactionNotice || payload.isFallbackNotice;
+              const isStatusNotice = isReplyPayloadStatusNotice(payload);
               if (payload.text && !isStatusNotice) {
                 const joinsBufferedTtsDirective =
                   cleanBlockTtsDirectiveText?.hasBufferedDirectiveText() === true;

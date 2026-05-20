@@ -7,6 +7,8 @@ import {
   formatToolAggregate,
   formatToolProgressOutput,
   inferToolMetaFromArgs,
+  isMessagingTool,
+  isMessagingToolSendAction,
   normalizeUsage,
   runAgentHarnessAfterCompactionHook,
   runAgentHarnessAfterToolCallHook,
@@ -21,6 +23,7 @@ import {
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { emitTrustedDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { resolveCodexLocalRuntimeAttribution } from "./local-runtime-attribution.js";
 import { CodexNativeSubagentTaskMirror } from "./native-subagent-task-mirror.js";
 import { readCodexTurn } from "./protocol-validators.js";
@@ -104,6 +107,103 @@ const TRANSCRIPT_PROGRESS_SUPPRESSED_TOOL_NAMES = new Set([
   "typing",
 ]);
 
+export type CodexToolPlanAnnouncementInput = {
+  toolName?: string | null;
+  meta?: string | null;
+  args?: JsonObject;
+};
+
+export function buildCodexToolPlanAnnouncementText(
+  input: string | CodexToolPlanAnnouncementInput | undefined,
+): string {
+  const details = normalizeCodexToolPlanAnnouncementInput(input);
+  const normalizedToolName = details.toolName?.trim().toLowerCase() ?? "";
+  const tool = formatAnnouncementSnippet(details.toolName);
+
+  if (isCodexCommandToolName(normalizedToolName)) {
+    return "I'll check the relevant local state, then report the result here.";
+  }
+  if (isCodexReadToolName(normalizedToolName)) {
+    return "I'll inspect the relevant context, then answer here.";
+  }
+  if (isCodexEditToolName(normalizedToolName)) {
+    return "I'll make the planned change, then summarize it here.";
+  }
+  if (normalizedToolName.includes("search") || normalizedToolName.includes("browser")) {
+    return "I'll look up the relevant information, then answer here.";
+  }
+  if (isCodexMessagingToolName(normalizedToolName)) {
+    return "I'll check the chat state, then answer here.";
+  }
+  return tool
+    ? `I'll run the ${tool} step, then report the result here.`
+    : "I'll run the next planned step, then report the result here.";
+}
+
+export function buildCodexPlanAnnouncementText(steps: readonly string[]): string | undefined {
+  return buildCodexPlanAnnouncementTextFromParts({ steps });
+}
+
+function joinAnnouncementPhrases(phrases: readonly string[]): string {
+  if (phrases.length <= 1) {
+    return phrases[0] ?? "work through the planned steps";
+  }
+  if (phrases.length === 2) {
+    return `${phrases[0]} and ${phrases[1]}`;
+  }
+  return `${phrases.slice(0, -1).join(", ")}, and ${phrases[phrases.length - 1]}`;
+}
+
+function summarizePlanAnnouncementSteps(steps: readonly string[]): string | undefined {
+  const text = steps.join(" ").toLowerCase();
+  if (!text.trim()) {
+    return undefined;
+  }
+  const phrases: string[] = [];
+  const add = (phrase: string) => {
+    if (!phrases.includes(phrase)) {
+      phrases.push(phrase);
+    }
+  };
+  if (/\b(check|inspect|review|read|load|query|look|audit|search|compare)\b/u.test(text)) {
+    add("check the relevant state");
+  }
+  if (
+    /\b(set ?up|create|configure|install|prepare|patch|edit|update|fix|change|build|make)\b/u.test(
+      text,
+    )
+  ) {
+    add("handle the requested changes");
+  }
+  if (/\b(tests?|verify|validate|smoke|prove|confirm)\b/u.test(text)) {
+    add("verify the result");
+  }
+  if (phrases.length === 0) {
+    add("work through the planned steps");
+  }
+  return `I'll ${joinAnnouncementPhrases(phrases.slice(0, 3))}, then report back here.`;
+}
+
+export function buildCodexPlanAnnouncementTextFromParts(params: {
+  explanation?: string | null;
+  steps?: readonly string[];
+}): string | undefined {
+  const explanation = truncateAnnouncementText(
+    normalizeAnnouncementText(redactToolPayloadText(params.explanation ?? "")),
+  );
+  if (explanation) {
+    return explanation;
+  }
+  const cleaned = (params.steps ?? [])
+    .map((step) => normalizeAnnouncementText(redactToolPayloadText(step)))
+    .filter((step) => step.length > 0);
+  if (cleaned.length === 0) {
+    return undefined;
+  }
+  const summary = summarizePlanAnnouncementSteps(cleaned);
+  return summary ? truncateAnnouncementText(summary) : undefined;
+}
+
 export function shouldEmitTranscriptToolProgress(toolName: unknown, args?: unknown): boolean {
   const normalized = typeof toolName === "string" ? toolName.trim().toLowerCase() : "";
   return Boolean(
@@ -111,6 +211,63 @@ export function shouldEmitTranscriptToolProgress(toolName: unknown, args?: unkno
     !TRANSCRIPT_PROGRESS_SUPPRESSED_TOOL_NAMES.has(normalized) &&
     !isActivityLogCommandProgress(normalized, args),
   );
+}
+
+function isCodexCommandToolName(toolName: string): boolean {
+  return toolName === "bash" || toolName === "exec" || toolName === "shell";
+}
+
+function isCodexReadToolName(toolName: string): boolean {
+  return toolName === "read" || toolName === "grep" || toolName === "glob" || toolName === "list";
+}
+
+function isCodexEditToolName(toolName: string): boolean {
+  return toolName === "apply_patch" || toolName === "edit" || toolName === "write";
+}
+
+function isCodexMessagingToolName(toolName: string | undefined): boolean {
+  const normalizedToolName = toolName?.trim().toLowerCase();
+  return Boolean(normalizedToolName && isMessagingTool(normalizedToolName));
+}
+
+function isCodexSourceReplyMessagingToolSend(details: CodexToolPlanAnnouncementInput): boolean {
+  const normalizedToolName = details.toolName?.trim().toLowerCase();
+  return Boolean(
+    normalizedToolName === "message" &&
+    details.args &&
+    isMessagingToolSendAction(normalizedToolName, details.args),
+  );
+}
+
+function normalizeCodexToolPlanAnnouncementInput(
+  input: string | CodexToolPlanAnnouncementInput | undefined,
+): CodexToolPlanAnnouncementInput {
+  return typeof input === "string" || input === undefined ? { toolName: input } : input;
+}
+
+function formatAnnouncementSnippet(value: string | null | undefined): string | undefined {
+  const normalized = normalizeAnnouncementText(redactToolPayloadText(value ?? ""));
+  if (!normalized) {
+    return undefined;
+  }
+  const maxLength = 96;
+  const truncated =
+    normalized.length > maxLength
+      ? `${normalized.slice(0, maxLength - 3).trimEnd()}...`
+      : normalized;
+  return `"${truncated.replace(/"/gu, "'")}"`;
+}
+
+function normalizeAnnouncementText(value: string | null | undefined): string {
+  return value?.replace(/\s+/gu, " ").trim() ?? "";
+}
+
+function truncateAnnouncementText(text: string): string | undefined {
+  if (!text) {
+    return undefined;
+  }
+  const maxLength = 220;
+  return text.length > maxLength ? `${text.slice(0, maxLength - 3).trimEnd()}...` : text;
 }
 
 type ToolTranscriptCallInput = {
@@ -156,6 +313,15 @@ export class CodexAppServerEventProjector {
   private readonly nativeGeneratedMediaUrls = new Set<string>();
   private readonly diagnosticToolStartedAtByItem = new Map<string, number>();
   private readonly afterToolCallObservedItemIds = new Set<string>();
+  private latestPlanAnnouncementSteps: string[] = [];
+  private latestPlanAnnouncementText: string | undefined;
+  private latestPlanAnnouncementFromExplanation = false;
+  private toolPlanAnnouncementSent = false;
+  private toolPlanAnnouncementDeliveryPending = false;
+  private deferredToolPlanAnnouncementInput: string | CodexToolPlanAnnouncementInput | undefined;
+  private readonly deferredPlanEvents: Array<
+    Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0]
+  > = [];
   private assistantStarted = false;
   private reasoningStarted = false;
   private reasoningEnded = false;
@@ -217,10 +383,10 @@ export class CodexAppServerEventProjector {
         await this.handleReasoningDelta(params);
         break;
       case "item/plan/delta":
-        this.handlePlanDelta(params);
+        await this.handlePlanDelta(params);
         break;
       case "turn/plan/updated":
-        this.handleTurnPlanUpdated(params);
+        await this.handleTurnPlanUpdated(params);
         break;
       case "item/started":
         await this.handleItemStarted(params);
@@ -352,8 +518,9 @@ export class CodexAppServerEventProjector {
       cloudCodeAssistFormatError: false,
       attemptUsage: this.tokenUsage,
       replayMetadata: {
-        hadPotentialSideEffects: toolTelemetry.didSendViaMessagingTool,
-        replaySafe: !toolTelemetry.didSendViaMessagingTool,
+        hadPotentialSideEffects:
+          toolTelemetry.didSendViaMessagingTool || this.toolPlanAnnouncementSent,
+        replaySafe: !toolTelemetry.didSendViaMessagingTool && !this.toolPlanAnnouncementSent,
       },
       itemLifecycle: {
         startedCount: this.activeItemIds.size + this.completedItemIds.size,
@@ -374,6 +541,89 @@ export class CodexAppServerEventProjector {
       name: params.tool,
       arguments: sanitizeCodexToolArguments(params.arguments),
     });
+  }
+
+  async announceToolPlanForTool(
+    input: string | CodexToolPlanAnnouncementInput | undefined,
+  ): Promise<void> {
+    const details = normalizeCodexToolPlanAnnouncementInput(input);
+    if (isCodexMessagingToolName(details.toolName ?? undefined)) {
+      if (!details.args) {
+        return;
+      }
+      if (
+        details.toolName &&
+        isMessagingToolSendAction(details.toolName.trim().toLowerCase(), details.args)
+      ) {
+        if (
+          this.params.sourceReplyDeliveryMode === "message_tool_only" &&
+          isCodexSourceReplyMessagingToolSend(details)
+        ) {
+          this.toolPlanAnnouncementDeliveryPending = true;
+        }
+        return;
+      }
+      // Non-send messaging actions, such as reading a channel, still need the
+      // normal pre-tool acknowledgement before work continues.
+    }
+    if (this.toolPlanAnnouncementDeliveryPending) {
+      this.deferredToolPlanAnnouncementInput ??= details;
+      return;
+    }
+    if (
+      this.toolPlanAnnouncementSent ||
+      this.params.silentExpected === true ||
+      !this.params.onBlockReply
+    ) {
+      return;
+    }
+    this.toolPlanAnnouncementSent = true;
+    try {
+      await this.params.onBlockReply({
+        text:
+          this.latestPlanAnnouncementText ??
+          buildCodexPlanAnnouncementText(this.latestPlanAnnouncementSteps) ??
+          buildCodexToolPlanAnnouncementText(details),
+        isStatusNotice: true,
+      });
+      await this.params.onBlockReplyFlush?.();
+    } catch (error) {
+      embeddedAgentLog.debug("codex tool plan announcement delivery failed", { error });
+    } finally {
+      this.flushDeferredPlanEvents();
+    }
+  }
+
+  markToolPlanAnnouncementDelivered(): void {
+    this.toolPlanAnnouncementDeliveryPending = false;
+    this.deferredToolPlanAnnouncementInput = undefined;
+    this.toolPlanAnnouncementSent = true;
+    this.flushDeferredPlanEvents();
+  }
+
+  async completeToolPlanAnnouncementDeliveryForTool(params: {
+    input: string | CodexToolPlanAnnouncementInput | undefined;
+    delivered: boolean;
+  }): Promise<void> {
+    const details = normalizeCodexToolPlanAnnouncementInput(params.input);
+    if (!isCodexSourceReplyMessagingToolSend(details)) {
+      return;
+    }
+    if (!this.toolPlanAnnouncementDeliveryPending) {
+      return;
+    }
+    if (params.delivered) {
+      this.markToolPlanAnnouncementDelivered();
+      return;
+    }
+    this.toolPlanAnnouncementDeliveryPending = false;
+    const deferredInput = this.deferredToolPlanAnnouncementInput;
+    this.deferredToolPlanAnnouncementInput = undefined;
+    if (deferredInput !== undefined) {
+      await this.announceToolPlanForTool(deferredInput);
+      return;
+    }
+    this.flushDeferredPlanEvents();
   }
 
   recordDynamicToolResult(params: {
@@ -436,7 +686,7 @@ export class CodexAppServerEventProjector {
     await this.params.onReasoningStream?.({ text: delta });
   }
 
-  private handlePlanDelta(params: JsonObject): void {
+  private async handlePlanDelta(params: JsonObject): Promise<void> {
     const itemId = readString(params, "itemId") ?? readString(params, "id") ?? "plan";
     const delta = readString(params, "delta") ?? "";
     if (!delta) {
@@ -444,10 +694,10 @@ export class CodexAppServerEventProjector {
     }
     const text = `${this.planTextByItem.get(itemId) ?? ""}${delta}`;
     this.planTextByItem.set(itemId, text);
-    this.emitPlanUpdate({ explanation: undefined, steps: splitPlanText(text) });
+    await this.emitPlanUpdate({ explanation: undefined, steps: splitPlanText(text) });
   }
 
-  private handleTurnPlanUpdated(params: JsonObject): void {
+  private async handleTurnPlanUpdated(params: JsonObject): Promise<void> {
     const plan = Array.isArray(params.plan)
       ? params.plan.flatMap((entry) => {
           if (!isJsonObject(entry)) {
@@ -461,7 +711,7 @@ export class CodexAppServerEventProjector {
           return status ? [`${step} (${status})`] : [step];
         })
       : undefined;
-    this.emitPlanUpdate({
+    await this.emitPlanUpdate({
       explanation: readNullableString(params, "explanation"),
       steps: plan,
     });
@@ -501,6 +751,14 @@ export class CodexAppServerEventProjector {
         },
       });
     }
+    if (item && shouldSynthesizeToolProgressForItem(item)) {
+      await this.announceToolPlanForTool(
+        buildCodexToolPlanAnnouncementInputForItem(
+          item,
+          resolveCodexToolProgressDetailMode(this.params.toolProgressDetail),
+        ),
+      );
+    }
     this.emitStandardItemEvent({ phase: "start", item });
     this.emitNormalizedToolItemEvent({ phase: "start", item });
     this.recordNativeToolTranscriptCall(item);
@@ -529,7 +787,7 @@ export class CodexAppServerEventProjector {
     this.recordNativeGeneratedMedia(item);
     if (item?.type === "plan" && typeof item.text === "string" && item.text) {
       this.planTextByItem.set(item.id, item.text);
-      this.emitPlanUpdate({ explanation: undefined, steps: splitPlanText(item.text) });
+      await this.emitPlanUpdate({ explanation: undefined, steps: splitPlanText(item.text) });
     }
     if (item?.type === "contextCompaction" && itemId) {
       this.activeCompactionItemIds.delete(itemId);
@@ -667,7 +925,7 @@ export class CodexAppServerEventProjector {
       this.recordNativeGeneratedMedia(item);
       if (item.type === "plan" && typeof item.text === "string" && item.text) {
         this.planTextByItem.set(item.id, item.text);
-        this.emitPlanUpdate({ explanation: undefined, steps: splitPlanText(item.text) });
+        await this.emitPlanUpdate({ explanation: undefined, steps: splitPlanText(item.text) });
       }
       this.recordToolMeta(item);
       this.emitSnapshotOnlyNativeToolProgress(item);
@@ -814,11 +1072,30 @@ export class CodexAppServerEventProjector {
     await this.params.onReasoningEnd?.();
   }
 
-  private emitPlanUpdate(params: { explanation?: string | null; steps?: string[] }): void {
+  private async emitPlanUpdate(params: {
+    explanation?: string | null;
+    steps?: string[];
+  }): Promise<void> {
     if (!params.explanation && (!params.steps || params.steps.length === 0)) {
       return;
     }
-    this.emitAgentEvent({
+    const steps = params.steps?.map(normalizeAnnouncementText).filter((step) => step.length > 0);
+    if (steps && steps.length > 0) {
+      this.latestPlanAnnouncementSteps = steps;
+    }
+    const explanation = normalizeAnnouncementText(params.explanation);
+    const nextAnnouncementText = buildCodexPlanAnnouncementTextFromParts({
+      explanation: params.explanation,
+      steps,
+    });
+    if (explanation) {
+      this.latestPlanAnnouncementText = nextAnnouncementText;
+      this.latestPlanAnnouncementFromExplanation = true;
+    } else if (!this.latestPlanAnnouncementFromExplanation && !this.toolPlanAnnouncementSent) {
+      this.latestPlanAnnouncementText = nextAnnouncementText;
+    }
+    await this.announceToolPlanForPlanExplanation(explanation ? nextAnnouncementText : undefined);
+    this.emitPlanAgentEvent({
       stream: "plan",
       data: {
         phase: "update",
@@ -828,6 +1105,52 @@ export class CodexAppServerEventProjector {
         ...(params.steps && params.steps.length > 0 ? { steps: params.steps } : {}),
       },
     });
+  }
+
+  private shouldDeferPlanEventsUntilToolPlanAnnouncement(): boolean {
+    return (
+      this.params.sourceReplyDeliveryMode === "message_tool_only" &&
+      this.params.silentExpected !== true &&
+      !this.toolPlanAnnouncementSent
+    );
+  }
+
+  private emitPlanAgentEvent(
+    event: Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0],
+  ): void {
+    if (this.shouldDeferPlanEventsUntilToolPlanAnnouncement()) {
+      this.deferredPlanEvents.push(event);
+      return;
+    }
+    this.emitAgentEvent(event);
+  }
+
+  private flushDeferredPlanEvents(): void {
+    while (this.deferredPlanEvents.length > 0) {
+      const event = this.deferredPlanEvents.shift();
+      if (event) {
+        this.emitAgentEvent(event);
+      }
+    }
+  }
+
+  private async announceToolPlanForPlanExplanation(text: string | undefined): Promise<void> {
+    if (
+      !text ||
+      this.toolPlanAnnouncementSent ||
+      this.params.silentExpected === true ||
+      this.params.sourceReplyDeliveryMode === "message_tool_only" ||
+      !this.params.onBlockReply
+    ) {
+      return;
+    }
+    this.toolPlanAnnouncementSent = true;
+    try {
+      await this.params.onBlockReply({ text, isStatusNotice: true });
+      await this.params.onBlockReplyFlush?.();
+    } catch (error) {
+      embeddedAgentLog.debug("codex tool plan announcement delivery failed", { error });
+    }
   }
 
   private rememberAssistantPhase(item: CodexThreadItem | undefined): void {
@@ -1743,6 +2066,16 @@ function itemName(item: CodexThreadItem): string | undefined {
     return "web_search";
   }
   return undefined;
+}
+
+function buildCodexToolPlanAnnouncementInputForItem(
+  item: CodexThreadItem,
+  detailMode: ToolProgressDetailMode,
+): CodexToolPlanAnnouncementInput {
+  return {
+    toolName: itemName(item),
+    meta: item.type === "webSearch" ? undefined : itemMeta(item, detailMode),
+  };
 }
 
 function shouldSynthesizeToolProgressForItem(item: CodexThreadItem): boolean {
