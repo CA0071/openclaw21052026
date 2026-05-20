@@ -384,6 +384,82 @@ describe("loadPluginLookUpTable", () => {
     expect(table.startup.pluginIds).toEqual(["openai", "browser"]);
   });
 
+  it("rebuilds an unscoped provided snapshot for restrictive startup scopes", async () => {
+    const plugins = [
+      createManifestRecord({
+        id: "openai",
+        origin: "bundled",
+        enabledByDefault: true,
+        providers: ["openai"],
+        activation: {
+          onStartup: true,
+        },
+      }),
+      createManifestRecord({
+        id: "browser",
+        origin: "bundled",
+        enabledByDefault: true,
+        activation: {
+          onStartup: true,
+          onConfigPaths: ["browser"],
+        },
+      }),
+      createManifestRecord({
+        id: "telegram",
+        origin: "bundled",
+        channels: ["telegram"],
+      }),
+    ];
+    const config = {
+      browser: {
+        enabled: true,
+      },
+      plugins: {
+        allow: ["openai"],
+        slots: { memory: "none" },
+      },
+    } as OpenClawConfig;
+    const index = createIndex(plugins, {
+      policyHash: resolveInstalledPluginIndexPolicyHash(config),
+    });
+    loadPluginManifestRegistryForInstalledIndex.mockImplementation(
+      (params: { pluginIds?: readonly string[] }) => ({
+        plugins: params.pluginIds
+          ? plugins.filter((plugin) => params.pluginIds?.includes(plugin.id))
+          : plugins,
+        diagnostics: [],
+      }),
+    );
+    const { loadPluginMetadataSnapshot } = await import("./plugin-metadata-snapshot.js");
+    const { loadPluginLookUpTable } = await import("./plugin-lookup-table.js");
+
+    const metadataSnapshot = loadPluginMetadataSnapshot({
+      config,
+      env: {},
+      index,
+    });
+    expect(metadataSnapshot.pluginIds).toBeUndefined();
+    expect(metadataSnapshot.metrics.manifestPluginCount).toBe(3);
+    loadPluginManifestRegistryForInstalledIndex.mockClear();
+
+    const table = loadPluginLookUpTable({
+      config,
+      env: {},
+      index,
+      metadataSnapshot,
+    });
+
+    expect(loadPluginManifestRegistryForInstalledIndex).toHaveBeenCalledOnce();
+    expect(loadPluginManifestRegistryForInstalledIndex.mock.calls[0]?.[0]).toMatchObject({
+      pluginIds: ["browser", "openai"],
+    });
+    expect(table.pluginIds).toEqual(["browser", "openai"]);
+    expect(table.metrics.indexPluginCount).toBe(3);
+    expect(table.metrics.manifestPluginCount).toBe(2);
+    expect(table.byPluginId.has("telegram")).toBe(false);
+    expect(table.startup.pluginIds).toEqual(["openai", "browser"]);
+  });
+
   it("derives startup ids from a provided metadata snapshot without reloading manifests", async () => {
     const plugins = [
       createManifestRecord({
