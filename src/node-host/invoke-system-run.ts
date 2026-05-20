@@ -45,6 +45,7 @@ import {
 } from "./invoke-system-run-allowlist.js";
 import {
   hardenApprovedExecutionPaths,
+  materializeInlineEvalForApprovalSync,
   revalidateApprovedCwdSnapshot,
   revalidateApprovedMutableFileOperand,
   resolveMutableFileOperandSnapshotSync,
@@ -352,8 +353,22 @@ async function parseSystemRunPhase(
     overrides: opts.params.env ?? undefined,
     shellWrapper: shellWrapperInvocation,
   });
+  const materializedInlineEval = materializeInlineEvalForApprovalSync(command.argv);
+  if (!materializedInlineEval.ok) {
+    await opts.sendInvokeResult({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: materializedInlineEval.message },
+    });
+    return null;
+  }
+  const planMatchesInlineEval =
+    approvalPlan !== null &&
+    materializedInlineEval.command !== null &&
+    approvalPlan.commandPreview === command.commandText &&
+    approvalPlan.argv.length > 0;
+  const argv = planMatchesInlineEval ? approvalPlan.argv : command.argv;
   return {
-    argv: command.argv,
+    argv,
     shellPayload,
     shellWrapperInvocation,
     commandText,
@@ -487,6 +502,8 @@ async function evaluateSystemRunPolicyPhase(
     argv: parsed.argv,
     shellCommand: parsed.shellPayload,
     cwd: parsed.cwd,
+    executablePinMode:
+      parsed.approvalPlan?.commandPreview === parsed.commandText ? "resolved-path" : "realpath",
   });
   if (!hardenedPaths.ok) {
     await sendSystemRunDenied(opts, parsed.execution, {
