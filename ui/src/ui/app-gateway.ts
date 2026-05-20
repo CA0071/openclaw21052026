@@ -4,7 +4,6 @@ import {
 } from "../../../src/gateway/events.js";
 import { ConnectErrorDetailCodes } from "../../../src/gateway/protocol/connect-error-details.js";
 import {
-  CHAT_SESSIONS_ACTIVE_MINUTES,
   CHAT_SESSIONS_REFRESH_LIMIT,
   clearPendingQueueItemsForRun,
   flushChatQueueForEvent,
@@ -689,7 +688,7 @@ function handleTerminalChatEvent(
     host.refreshSessionsAfterChat.delete(runId);
     if (state === "final") {
       void loadSessions(host as unknown as SessionsState, {
-        activeMinutes: CHAT_SESSIONS_ACTIVE_MINUTES,
+        activeMinutes: 0,
         agentId: resolveChatEventSessionListAgentId(host, payload),
         limit: CHAT_SESSIONS_REFRESH_LIMIT,
       });
@@ -811,7 +810,7 @@ function handleSessionMessageGatewayEvent(
   if (host.chatRunId) {
     deferredReloadHost.pendingSessionMessageReloadSessionKey = sessionKey;
     void loadSessions(host as unknown as SessionsState, {
-      activeMinutes: CHAT_SESSIONS_ACTIVE_MINUTES,
+      activeMinutes: 0,
       agentId: resolveSessionListAgentIdForSessionKey(host, sessionKey),
       limit: CHAT_SESSIONS_REFRESH_LIMIT,
     }).finally(() =>

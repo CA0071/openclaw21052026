@@ -3,7 +3,6 @@ import { styleMap } from "lit/directives/style-map.js";
 import { t } from "../i18n/index.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import {
-  CHAT_SESSIONS_ACTIVE_MINUTES,
   CHAT_SESSIONS_REFRESH_LIMIT,
   hasAbortableSessionRun,
   refreshChat,
@@ -2749,7 +2748,7 @@ export function renderApp(state: AppViewState) {
                     state.sessionsExpandedCheckpointKey = state.sessionKey;
                     state.setTab("sessions" as import("./navigation.ts").Tab);
                     void loadSessions(state, {
-                      activeMinutes: CHAT_SESSIONS_ACTIVE_MINUTES,
+                      activeMinutes: 0,
                       limit: CHAT_SESSIONS_REFRESH_LIMIT,
                       includeGlobal: true,
                       includeUnknown: true,

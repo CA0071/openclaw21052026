@@ -1,7 +1,6 @@
 import { html, nothing } from "lit";
 import { t } from "../i18n/index.ts";
 import {
-  CHAT_SESSIONS_ACTIVE_MINUTES,
   CHAT_SESSIONS_REFRESH_LIMIT,
   refreshChat,
   refreshChatAvatar,
@@ -700,7 +699,7 @@ export async function createChatSession(state: AppViewState): Promise<boolean> {
       emitCommandHooks: parentSessionKey !== undefined ? true : undefined,
     },
     {
-      activeMinutes: CHAT_SESSIONS_ACTIVE_MINUTES,
+      activeMinutes: 0,
       limit: CHAT_SESSIONS_REFRESH_LIMIT,
       includeGlobal: true,
       includeUnknown: true,
@@ -733,7 +732,7 @@ export async function createChatSession(state: AppViewState): Promise<boolean> {
 
 async function refreshSessionOptions(state: AppViewState) {
   await loadSessions(state as unknown as Parameters<typeof loadSessions>[0], {
-    activeMinutes: CHAT_SESSIONS_ACTIVE_MINUTES,
+    activeMinutes: 0,
     limit: CHAT_SESSIONS_REFRESH_LIMIT,
     includeGlobal: true,
     includeUnknown: true,

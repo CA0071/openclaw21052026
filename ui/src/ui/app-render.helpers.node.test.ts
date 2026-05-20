@@ -17,7 +17,6 @@ const {
 }));
 
 vi.mock("./app-chat.ts", () => ({
-  CHAT_SESSIONS_ACTIVE_MINUTES: 120,
   CHAT_SESSIONS_REFRESH_LIMIT: 100,
   refreshChat: refreshChatMock,
   refreshChatAvatar: refreshChatAvatarMock,
@@ -770,7 +769,7 @@ describe("createChatSession", () => {
         emitCommandHooks: true,
       },
       {
-        activeMinutes: 120,
+        activeMinutes: 0,
         limit: 100,
         includeGlobal: true,
         includeUnknown: true,
@@ -972,7 +971,7 @@ describe("switchChatSession", () => {
     });
     expect(loadChatHistoryMock).toHaveBeenCalledWith(state);
     expect(loadSessionsMock).toHaveBeenCalledWith(state, {
-      activeMinutes: 120,
+      activeMinutes: 0,
       limit: 100,
       includeGlobal: true,
       includeUnknown: true,
