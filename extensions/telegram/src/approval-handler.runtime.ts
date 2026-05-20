@@ -9,7 +9,10 @@ import {
   buildApprovalPresentationFromActionDescriptors,
   buildExecApprovalPendingReplyPayload,
 } from "openclaw/plugin-sdk/approval-reply-runtime";
-import type { ExecApprovalPendingReplyParams } from "openclaw/plugin-sdk/approval-reply-runtime";
+import type {
+  ExecApprovalPendingReplyParams,
+  ExecApprovalReplyDecision,
+} from "openclaw/plugin-sdk/approval-reply-runtime";
 import type {
   ExecApprovalRequest,
   PluginApprovalRequest,
@@ -59,6 +62,14 @@ function resolveHandlerContext(params: ChannelApprovalCapabilityHandlerContext):
   return { accountId, context };
 }
 
+function listDecisionActions(view: PendingApprovalView): ExecApprovalReplyDecision[] {
+  return view.actions.flatMap((action) => (action.kind === "decision" ? [action.decision] : []));
+}
+
+function listNativeButtonActions(view: PendingApprovalView): PendingApprovalView["actions"] {
+  return view.actions.filter((action) => action.kind === "decision");
+}
+
 function buildPendingPayload(params: {
   request: ApprovalRequest;
   approvalKind: "exec" | "plugin";
@@ -85,14 +96,16 @@ function buildPendingPayload(params: {
             params.view.approvalKind === "exec" && params.view.host === "node" ? "node" : "gateway",
           nodeId:
             params.view.approvalKind === "exec" ? (params.view.nodeId ?? undefined) : undefined,
-          allowedDecisions: params.view.actions.map((action) => action.decision),
+          allowedDecisions: listDecisionActions(params.view),
           expiresAtMs: params.request.expiresAtMs,
           nowMs: params.nowMs,
         } satisfies ExecApprovalPendingReplyParams);
   return {
     text: payload.text ?? "",
     buttons: resolveTelegramInlineButtons({
-      presentation: buildApprovalPresentationFromActionDescriptors(params.view.actions),
+      presentation: buildApprovalPresentationFromActionDescriptors(
+        listNativeButtonActions(params.view),
+      ),
     }),
   };
 }
