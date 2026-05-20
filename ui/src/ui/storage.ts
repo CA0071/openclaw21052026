@@ -175,6 +175,9 @@ function isHistoricalRoutedSessionKey(value: string | undefined): boolean {
     return (first === "direct" || first === "dm") && Boolean(second);
   }
   if (parts.length >= 5) {
+    if (isPeerSessionMarker(first) && Boolean(second)) {
+      return true;
+    }
     if (Boolean(first) && isPeerSessionMarker(second) && Boolean(third)) {
       return true;
     }
