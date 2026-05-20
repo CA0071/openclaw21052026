@@ -116,6 +116,7 @@ import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import { claimInboundDedupe, commitInboundDedupe, releaseInboundDedupe } from "./inbound-dedupe.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import { waitForReplyDispatcherIdle } from "./reply-dispatcher.js";
 import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
 import { resolveReplyRoutingDecision } from "./routing-policy.js";
 import {
@@ -1808,7 +1809,10 @@ export async function dispatchReplyFromConfig(
                 await sendPayloadAsync(normalizedPayload, context?.abortSignal, false);
               } else {
                 markInboundDedupeReplayUnsafe();
-                dispatcher.sendBlockReply(normalizedPayload);
+                const delivered = dispatcher.sendBlockReply(normalizedPayload);
+                if (delivered) {
+                  await waitForReplyDispatcherIdle(dispatcher, context?.abortSignal);
+                }
               }
             };
             return run();
