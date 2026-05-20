@@ -63,6 +63,16 @@ const readPackageVersion = () => {
   }
   return "unknown";
 };
+const isWithinCompileCacheRoot = (currentDirectory, desiredDirectory) => {
+  const resolvedCurrent = path.resolve(currentDirectory);
+  const resolvedDesired = path.resolve(desiredDirectory);
+  if (resolvedCurrent === resolvedDesired) {
+    return true;
+  }
+  const relative = path.relative(resolvedDesired, resolvedCurrent);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+};
+
 const resolvePackagedCompileCacheDirectory = () => {
   const packageJsonUrl = new URL("./package.json", import.meta.url);
   const version = sanitizeCompileCachePathSegment(readPackageVersion());
@@ -76,12 +86,16 @@ const resolvePackagedCompileCacheDirectory = () => {
   const baseDirectory = isNodeCompileCacheRequested()
     ? process.env.NODE_COMPILE_CACHE
     : path.join(os.tmpdir(), "node-compile-cache");
-  return path.join(
-    baseDirectory,
+  const scopedSuffix = path.join(
     "openclaw",
     version,
     sanitizeCompileCachePathSegment(installMarker),
   );
+  const resolvedBase = path.resolve(baseDirectory);
+  if (resolvedBase.endsWith(`${path.sep}${scopedSuffix}`)) {
+    return resolvedBase;
+  }
+  return path.join(baseDirectory, scopedSuffix);
 };
 
 const respawnSignals =
@@ -215,7 +229,7 @@ const respawnWithPackagedCompileCacheIfNeeded = () => {
     return false;
   }
   const desiredDirectory = resolvePackagedCompileCacheDirectory();
-  if (path.resolve(currentDirectory) === path.resolve(desiredDirectory)) {
+  if (isWithinCompileCacheRoot(currentDirectory, desiredDirectory)) {
     return false;
   }
   const env = {
