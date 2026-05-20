@@ -1041,6 +1041,9 @@ async function compactEmbeddedPiSessionDirectOnce(
         provider,
         modelId,
         model,
+        modelRegistry,
+        agentDir,
+        workspaceDir: resolvedWorkspace,
       });
       const resourceLoader = createEmbeddedPiResourceLoader({
         cwd: resolvedWorkspace,
