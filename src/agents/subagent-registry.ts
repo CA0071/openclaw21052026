@@ -353,6 +353,8 @@ function schedulePendingLifecycleError(params: { runId: string; endedAt: number;
       sendFarewell: true,
       accountId: entry.requesterOrigin?.accountId,
       triggerCleanup: true,
+    }).catch((err) => {
+      log.warn("lifecycle error completion failed", { err, runId: params.runId });
     });
   }, LIFECYCLE_ERROR_RETRY_GRACE_MS);
   timer.unref?.();
@@ -389,6 +391,8 @@ function schedulePendingLifecycleTimeout(params: { runId: string; endedAt: numbe
       sendFarewell: true,
       accountId: entry.requesterOrigin?.accountId,
       triggerCleanup: true,
+    }).catch((err) => {
+      log.warn("lifecycle timeout completion failed", { err, runId: params.runId });
     });
   }, LIFECYCLE_TIMEOUT_RETRY_GRACE_MS);
   timer.unref?.();
@@ -1024,7 +1028,9 @@ function ensureListener() {
         accountId: entry.requesterOrigin?.accountId,
         triggerCleanup: true,
       });
-    })();
+    })().catch((err) => {
+      log.warn("lifecycle event handler failed", { err, runId: evt.runId });
+    });
   });
 }
 
