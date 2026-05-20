@@ -19,6 +19,7 @@ vi.mock("../../media/read-capability.js", () => ({
   resolveAgentScopedOutboundMediaAccess,
 }));
 
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import { createReplyMediaPathNormalizer } from "./reply-media-paths.js";
 
 type NormalizedReply = {
@@ -106,6 +107,40 @@ describe("createReplyMediaPathNormalizer", () => {
     );
     const mediaAccess = requireRecord(options.mediaAccess, "media access");
     expect(mediaAccess.workspaceDir).toBe("/tmp/agent-workspace");
+  });
+
+  it("preserves reply payload metadata when media paths are normalized", async () => {
+    const normalize = createReplyMediaPathNormalizer({
+      cfg: {},
+      sessionKey: "session-key",
+      workspaceDir: "/tmp/agent-workspace",
+    });
+    const payload = setReplyPayloadMetadata(
+      {
+        text: "Audio visible in the TUI.",
+        mediaUrls: ["./out/audio.mp3"],
+      },
+      {
+        deliverDespiteSourceReplySuppression: true,
+        sourceReplyTranscriptMirror: {
+          sessionKey: "main",
+          agentId: "main",
+          text: "Audio visible in the TUI.",
+          idempotencyKey: "source-reply-idem",
+        },
+      },
+    );
+
+    const result = await normalize(payload);
+
+    expect(result).not.toBe(payload);
+    expectMedia(result, "/tmp/outbound-media/audio.mp3", ["/tmp/outbound-media/audio.mp3"]);
+    expect(getReplyPayloadMetadata(result)).toMatchObject({
+      deliverDespiteSourceReplySuppression: true,
+      sourceReplyTranscriptMirror: {
+        idempotencyKey: "source-reply-idem",
+      },
+    });
   });
 
   it("maps sandbox-relative media back to the host sandbox workspace before staging", async () => {

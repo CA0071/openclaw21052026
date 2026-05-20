@@ -459,6 +459,56 @@ describe("message tool secret scoping", () => {
     expect(second?.params?.idempotencyKey).toBe("run-message-tool:message-tool:message_222_1");
   });
 
+  it("keeps legacy channel while surfacing the internal UI source reply sink", async () => {
+    const replyPayload = {
+      status: "ok",
+      deliveryStatus: "sent",
+      channel: "webchat",
+      target: "current-run",
+      sourceReplyDeliveryMode: "message_tool_only",
+      sourceReplySink: "internal-ui",
+      sourceReply: {
+        text: "visible reply",
+      },
+      message: "visible reply",
+      dryRun: false,
+    };
+    mocks.runMessageAction.mockResolvedValue({
+      kind: "send",
+      action: "send",
+      channel: "webchat",
+      to: "current-run",
+      handledBy: "internal-source",
+      payload: replyPayload,
+      dryRun: false,
+    } satisfies MessageActionRunResult);
+
+    const tool = createMessageTool({
+      config: {} as never,
+      runMessageAction: mocks.runMessageAction as never,
+      sourceReplyDeliveryMode: "message_tool_only",
+      currentChannelProvider: "webchat",
+      agentSessionKey: "agent:main",
+    });
+    const result = await tool.execute("1", {
+      action: "send",
+      message: "visible reply",
+    });
+    const firstBlock = result.content[0];
+    if (!firstBlock || firstBlock.type !== "text") {
+      throw new Error("expected text tool result");
+    }
+
+    const toolOutput = JSON.parse(firstBlock.text) as Record<string, unknown>;
+    expect(toolOutput).toMatchObject({
+      channel: "webchat",
+      sourceReplySink: "internal-ui",
+      sourceReply: {
+        text: "visible reply",
+      },
+    });
+  });
+
   it("uses a non-webchat session key when ambient current channel drifted to webchat", async () => {
     mockSendResult();
 
@@ -485,6 +535,35 @@ describe("message tool secret scoping", () => {
 
     const secretResolveCall = latestSecretResolveCall();
     expect(Array.from(secretResolveCall.targetIds ?? [])).toEqual(["channels.telegram.botToken"]);
+  });
+
+  it("keeps an explicit internal current-run context instead of inferring session delivery", async () => {
+    mockSendResult({ channel: "webchat", to: "current-run" });
+
+    const input = await executeSend({
+      action: { message: "hi" },
+      toolOptions: {
+        config: {
+          channels: {
+            imessage: {
+              accountKey: { source: "env", provider: "default", id: "IMESSAGE_ACCOUNT_KEY" },
+            },
+          },
+        } as never,
+        sourceReplyDeliveryMode: "message_tool_only",
+        currentChannelProvider: "webchat",
+        currentChannelId: "current-run",
+        agentSessionKey: "agent:main:imessage:direct:+15551234567",
+      },
+    });
+
+    expect(input?.sourceReplyDeliveryMode).toBe("message_tool_only");
+    expect(input?.toolContext?.currentChannelProvider).toBe("webchat");
+    expect(input?.toolContext?.currentChannelId).toBe("current-run");
+    expect(input?.params).toEqual({ action: "send", message: "hi" });
+
+    const secretResolveCall = latestSecretResolveCall();
+    expect(Array.from(secretResolveCall.targetIds ?? [])).toEqual([]);
   });
 
   it("preserves direct session keys as explicit user targets when ambient channel drifted to webchat", async () => {

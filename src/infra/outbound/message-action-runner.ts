@@ -52,6 +52,10 @@ import {
   resolveMessageChannelSelection,
 } from "./channel-selection.js";
 import type { OutboundSendDeps } from "./deliver.js";
+import {
+  INTERNAL_SOURCE_REPLY_SINK,
+  INTERNAL_SOURCE_REPLY_TARGET,
+} from "./internal-source-reply.js";
 import { normalizeMessageActionInput } from "./message-action-normalization.js";
 import {
   collectActionMediaSourceHints,
@@ -715,9 +719,9 @@ async function handleInternalSourceReplySendAction(
     status: "ok",
     deliveryStatus: dryRun ? "dry_run" : "sent",
     channel: INTERNAL_MESSAGE_CHANNEL,
-    target: "current-run",
+    target: INTERNAL_SOURCE_REPLY_TARGET,
     sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
-    ...(dryRun ? {} : { sourceReplySink: "internal-ui" as const }),
+    ...(dryRun ? {} : { sourceReplySink: INTERNAL_SOURCE_REPLY_SINK }),
     sourceReply: sourceReply.payload,
     ...(sourceReply.message ? { message: sourceReply.message } : {}),
     ...(sourceReply.mediaUrl ? { mediaUrl: sourceReply.mediaUrl } : {}),
@@ -728,7 +732,7 @@ async function handleInternalSourceReplySendAction(
     kind: "send",
     channel: INTERNAL_MESSAGE_CHANNEL,
     action: "send",
-    to: "current-run",
+    to: INTERNAL_SOURCE_REPLY_TARGET,
     handledBy: "internal-source",
     payload,
     dryRun,

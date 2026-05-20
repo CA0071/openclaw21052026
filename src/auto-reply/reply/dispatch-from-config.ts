@@ -92,8 +92,10 @@ import {
 } from "../command-turn-context.js";
 import type { BlockReplyContext } from "../get-reply-options.types.js";
 import {
+  copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   markReplyPayloadAsTtsSupplement,
+  setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
 import type { FinalizedMsgContext } from "../templating.js";
@@ -201,7 +203,7 @@ async function maybeApplyTtsToReplyPayload(
     return params.payload;
   }
   const { maybeApplyTtsToPayload } = await loadTtsRuntime();
-  return maybeApplyTtsToPayload(params);
+  return copyReplyPayloadMetadata(params.payload, await maybeApplyTtsToPayload(params));
 }
 
 const AUDIO_PLACEHOLDER_RE = /^<media:audio>(\s*\([^)]*\))?$/i;
@@ -582,6 +584,9 @@ async function mirrorInternalSourceReplyToTranscript(params: {
   if (!mirror) {
     return;
   }
+  if (!mirror.text?.trim() && !mirror.mediaUrls?.some((mediaUrl) => mediaUrl.trim())) {
+    return;
+  }
   const result = await appendAssistantMessageToSessionTranscript({
     sessionKey: mirror.sessionKey,
     agentId: mirror.agentId,
@@ -594,6 +599,25 @@ async function mirrorInternalSourceReplyToTranscript(params: {
   if (!result.ok) {
     logVerbose(`dispatch-from-config: internal source reply mirror skipped: ${result.reason}`);
   }
+}
+
+function sanitizeInternalSourceReplyMirrorPayload(payload: ReplyPayload): ReplyPayload {
+  if (payload.sensitiveMedia !== true) {
+    return payload;
+  }
+  const metadata = getReplyPayloadMetadata(payload);
+  const mirror = metadata?.sourceReplyTranscriptMirror;
+  if (!mirror?.mediaUrls?.some((mediaUrl) => mediaUrl.trim())) {
+    return payload;
+  }
+  const sanitizedPayload: ReplyPayload = { ...payload };
+  const sanitizedMirror = { ...mirror };
+  delete sanitizedMirror.mediaUrls;
+  setReplyPayloadMetadata(sanitizedPayload, {
+    ...metadata,
+    sourceReplyTranscriptMirror: sanitizedMirror,
+  });
+  return sanitizedPayload;
 }
 
 export type {
@@ -1269,8 +1293,6 @@ export async function dispatchReplyFromConfig(
     const sendFinalPayload = async (
       payload: ReplyPayload,
     ): Promise<{ queuedFinal: boolean; routedFinalCount: number }> => {
-      const sourceReplyTranscriptMirror =
-        getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror;
       const hasVisibleFinalContent = hasOutboundReplyContent(payload, { trimText: true });
       if (hasVisibleFinalContent) {
         markInboundDedupeReplayUnsafe();
@@ -1286,7 +1308,11 @@ export async function dispatchReplyFromConfig(
         agentId: sessionAgentId,
         accountId: replyRoute.accountId,
       });
-      const normalizedPayload = await normalizeReplyMediaPayload(ttsPayload);
+      const normalizedPayload = sanitizeInternalSourceReplyMirrorPayload(
+        await normalizeReplyMediaPayload(ttsPayload),
+      );
+      const sourceReplyTranscriptMirror =
+        getReplyPayloadMetadata(normalizedPayload)?.sourceReplyTranscriptMirror;
       const result = await routeReplyToOriginating(normalizedPayload);
       if (result) {
         if (!result.ok) {
