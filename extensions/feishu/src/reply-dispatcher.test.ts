@@ -378,6 +378,23 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     });
   });
 
+  it("keeps typing indicator while omitting reply metadata when skipReplyToInMessages is true", async () => {
+    const { options } = createDispatcherHarness({
+      replyToMessageId: "om_trigger",
+      skipReplyToInMessages: true,
+    });
+
+    await options.onReplyStart?.();
+    await options.deliver({ text: "plain text" }, { kind: "final" });
+
+    expectMockArgFields(addTypingIndicatorMock, "typing indicator params", {
+      messageId: "om_trigger",
+    });
+    expectLastMockArgFields(sendMessageFeishuMock, "send message params", {
+      replyToMessageId: undefined,
+    });
+  });
+
   it("keeps auto mode plain text on non-streaming send path", async () => {
     const { options } = createDispatcherHarness();
     await options.deliver({ text: "plain text" }, { kind: "final" });
@@ -1051,9 +1068,10 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     );
     const reasoningUpdate = updateCalls.find((c) => c.includes("Thinking"));
     expect(reasoningUpdate).toContain("> 💭 **Thinking**");
-    // formatReasoningPrefix strips "Reasoning:" prefix and italic markers
+    // formatReasoningPrefix strips SDK labels and italic markers
     expect(reasoningUpdate).toContain("> thinking step");
     expect(reasoningUpdate).not.toContain("Reasoning:");
+    expect(reasoningUpdate).not.toContain("> Thinking");
     expect(reasoningUpdate).not.toMatch(/> _.*_/);
 
     const combinedUpdate = updateCalls.find((c) => c.includes("Thinking") && c.includes("---"));
@@ -1181,6 +1199,20 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
       replyInThread: true,
       header: { title: "agent", template: "blue" },
       note: "Agent: agent",
+    });
+  });
+
+  it("omits reply metadata from streaming cards when skipReplyToInMessages is true", async () => {
+    const { options } = createDispatcherHarness({
+      runtime: createRuntimeLogger(),
+      replyToMessageId: "om_trigger",
+      skipReplyToInMessages: true,
+    });
+    await options.deliver({ text: "```ts\nconst x = 1\n```" }, { kind: "final" });
+
+    expect(streamingInstances).toHaveLength(1);
+    expectStreamingStartOptions(0, {
+      replyToMessageId: undefined,
     });
   });
 
