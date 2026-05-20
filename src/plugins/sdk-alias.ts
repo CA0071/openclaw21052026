@@ -702,6 +702,38 @@ export function resolveExtensionApiAlias(params: LoaderModuleResolveParams = {})
 }
 
 const JITI_NORMALIZED_ALIAS_SYMBOL = Symbol.for("pathe:normalizedAlias");
+const JITI_NORMALIZED_ALIAS_RESULT_SYMBOL = Symbol.for("pathe:normalizedAliasCache");
+const PLUGIN_LOADER_MODULE_CACHE_KEY_SYMBOL = Symbol.for("pathe:pluginLoaderModuleCacheKey");
+type CachedCacheKeysByTryNative = { true?: string; false?: string };
+
+function resolvePluginLoaderModuleCacheKey(
+  aliasMap: Record<string, string>,
+  tryNative: boolean,
+): string | undefined {
+  const slot = (aliasMap as Record<symbol, CachedCacheKeysByTryNative>)[
+    PLUGIN_LOADER_MODULE_CACHE_KEY_SYMBOL
+  ];
+  return slot?.[String(tryNative) as "true" | "false"];
+}
+
+function setPluginLoaderModuleCacheKey(
+  aliasMap: Record<string, string>,
+  tryNative: boolean,
+  cacheKey: string,
+): void {
+  let slot = (aliasMap as Record<symbol, CachedCacheKeysByTryNative>)[
+    PLUGIN_LOADER_MODULE_CACHE_KEY_SYMBOL
+  ];
+  if (!slot) {
+    slot = {};
+    Object.defineProperty(aliasMap, PLUGIN_LOADER_MODULE_CACHE_KEY_SYMBOL, {
+      value: slot,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  slot[String(tryNative) as "true" | "false"] = cacheKey;
+}
 const JITI_ALIAS_ROOT_SENTINELS = new Set<string | undefined>(["/", "\\", undefined]);
 
 // Memoize loader alias/config by effective resolution context so repeated
@@ -711,23 +743,16 @@ const JITI_ALIAS_ROOT_SENTINELS = new Set<string | undefined>(["/", "\\", undefi
 const aliasMapCache = new PluginLruCache<Record<string, string>>(
   MAX_PLUGIN_LOADER_ALIAS_CACHE_ENTRIES,
 );
-const normalizedJitiAliasMapCache = new PluginLruCache<Record<string, string>>(
+const aliasMapContentCache = new PluginLruCache<Record<string, string>>(
   MAX_PLUGIN_LOADER_ALIAS_CACHE_ENTRIES,
 );
 const pluginLoaderModuleConfigCache = new PluginLruCache<{
   tryNative: boolean;
   aliasMap: Record<string, string>;
-  cacheKey: string;
 }>(MAX_PLUGIN_LOADER_ALIAS_CACHE_ENTRIES);
 
 function hasJitiNormalizedAliasMarker(aliasMap: Record<string, string>) {
   return Boolean((aliasMap as Record<symbol, unknown>)[JITI_NORMALIZED_ALIAS_SYMBOL]);
-}
-
-function createJitiAliasContentCacheKey(aliasMap: Record<string, string>) {
-  return JSON.stringify(
-    Object.entries(aliasMap).toSorted(([left], [right]) => left.localeCompare(right)),
-  );
 }
 
 function normalizePluginLoaderAliasMapForJiti(
@@ -736,10 +761,11 @@ function normalizePluginLoaderAliasMapForJiti(
   if (hasJitiNormalizedAliasMarker(aliasMap)) {
     return aliasMap;
   }
-  const cacheKey = createJitiAliasContentCacheKey(aliasMap);
-  const cached = normalizedJitiAliasMapCache.get(cacheKey);
-  if (cached) {
-    return cached;
+  const attached = (aliasMap as Record<symbol, Record<string, string>>)[
+    JITI_NORMALIZED_ALIAS_RESULT_SYMBOL
+  ];
+  if (attached) {
+    return attached;
   }
   const normalizedAliasMap = Object.fromEntries(
     Object.entries(aliasMap).toSorted(
@@ -764,7 +790,10 @@ function normalizePluginLoaderAliasMapForJiti(
     value: true,
     enumerable: false,
   });
-  normalizedJitiAliasMapCache.set(cacheKey, normalizedAliasMap);
+  Object.defineProperty(aliasMap, JITI_NORMALIZED_ALIAS_RESULT_SYMBOL, {
+    value: normalizedAliasMap,
+    enumerable: false,
+  });
   return normalizedAliasMap;
 }
 
@@ -853,6 +882,16 @@ export function buildPluginLoaderAliasMap(
       ).map(([key, value]) => [key, normalizeJitiAliasTargetPath(value)]),
     ),
   };
+  const contentKey = createPluginLoaderModuleCacheKey({
+    tryNative: true,
+    aliasMap: result,
+  });
+  const sharedResult = aliasMapContentCache.get(contentKey);
+  if (sharedResult) {
+    aliasMapCache.set(cacheKey, sharedResult);
+    return sharedResult;
+  }
+  aliasMapContentCache.set(contentKey, result);
   aliasMapCache.set(cacheKey, result);
   return result;
 }
@@ -973,7 +1012,15 @@ export function resolvePluginLoaderModuleConfig(params: {
   const configCacheKey = buildPluginLoaderModuleConfigCacheKey(params);
   const cached = pluginLoaderModuleConfigCache.get(configCacheKey);
   if (cached) {
-    return cached;
+    let cacheKey = resolvePluginLoaderModuleCacheKey(cached.aliasMap, cached.tryNative);
+    if (!cacheKey) {
+      cacheKey = createPluginLoaderModuleCacheKey({
+        tryNative: cached.tryNative,
+        aliasMap: cached.aliasMap,
+      });
+      setPluginLoaderModuleCacheKey(cached.aliasMap, cached.tryNative, cacheKey);
+    }
+    return { ...cached, cacheKey };
   }
 
   const tryNative = resolvePluginLoaderTryNative(
@@ -986,15 +1033,17 @@ export function resolvePluginLoaderModuleConfig(params: {
     params.moduleUrl,
     params.pluginSdkResolution,
   );
+  const cacheKey = createPluginLoaderModuleCacheKey({
+    tryNative,
+    aliasMap,
+  });
+  setPluginLoaderModuleCacheKey(aliasMap, tryNative, cacheKey);
   const result = {
     tryNative,
     aliasMap,
-    cacheKey: createPluginLoaderModuleCacheKey({
-      tryNative,
-      aliasMap,
-    }),
+    cacheKey,
   };
-  pluginLoaderModuleConfigCache.set(configCacheKey, result);
+  pluginLoaderModuleConfigCache.set(configCacheKey, { tryNative, aliasMap });
   return result;
 }
 
