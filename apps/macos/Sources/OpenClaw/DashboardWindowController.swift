@@ -277,7 +277,15 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
 
     static func shouldAllowNavigation(to url: URL, dashboardURL: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return true }
-        if scheme == "about" || scheme == "blob" || scheme == "data" { return true }
+        if scheme == "about" {
+            return true
+        }
+        if scheme == "blob" {
+            return true
+        }
+        if scheme == "data" {
+            return true
+        }
         guard scheme == "http" || scheme == "https" else { return false }
         return url.scheme?.lowercased() == dashboardURL.scheme?.lowercased() &&
             url.host?.lowercased() == dashboardURL.host?.lowercased() &&

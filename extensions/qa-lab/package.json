@@ -7,6 +7,7 @@
   "dependencies": {
     "@copilotkit/aimock": "1.24.1",
     "@modelcontextprotocol/sdk": "1.29.0",
+    "@openclaw/qa-channel": "workspace:*",
     "playwright-core": "1.60.0",
     "yaml": "2.9.0",
     "zod": "4.4.3"
