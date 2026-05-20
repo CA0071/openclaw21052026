@@ -3181,8 +3181,8 @@ export async function runEmbeddedAttempt(
           {
             sessionFile: params.sessionFile,
             sessionKey: params.sessionKey,
-            withSessionWriteLock: (operation) =>
-              sessionLockController.withSessionWriteLock(operation),
+            withSessionWriteLock: (operation, options) =>
+              sessionLockController.withSessionWriteLock(operation, options),
           },
           async () => abortable(trackPromptSettlePromise(activeSession.prompt(prompt, options))),
         );

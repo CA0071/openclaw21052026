@@ -418,23 +418,6 @@ export async function createEmbeddedAttemptSessionLockController(params: {
 
   const noopLock: SessionLock = { release: async () => {} };
 
-  function wrapOwnedCleanupLock(
-    lock: SessionLock,
-    beforeCleanup: SessionFileFingerprint,
-  ): SessionLock {
-    return {
-      release: async () => {
-        try {
-          if (!takeoverDetected) {
-            await publishOwnedSessionFileWriteIfChanged(beforeCleanup).catch(() => {});
-          }
-        } finally {
-          await lock.release();
-        }
-      },
-    };
-  }
-
   return {
     async releaseForPrompt(): Promise<void> {
       if (!heldLock) {
@@ -462,7 +445,13 @@ export async function createEmbeddedAttemptSessionLockController(params: {
         throw new EmbeddedAttemptSessionTakeoverError(params.lockOptions.sessionFile);
       }
       if (activeWriteLock.getStore()) {
-        return await run();
+        if (options?.publishOwnedWrite !== true) {
+          return await run();
+        }
+        const beforeWrite = await readSessionFileFingerprint(params.lockOptions.sessionFile);
+        const result = await run();
+        await publishOwnedSessionFileFence(beforeWrite);
+        return result;
       }
       const { lock, owned } = await acquireWriteLock();
       try {
@@ -514,8 +503,7 @@ export async function createEmbeddedAttemptSessionLockController(params: {
         }
         throw err;
       }
-      const beforeCleanup = await readSessionFileFingerprint(params.lockOptions.sessionFile);
-      return wrapOwnedCleanupLock(cleanupLock, beforeCleanup);
+      return cleanupLock;
     },
     hasSessionTakeover(): boolean {
       return takeoverDetected;
