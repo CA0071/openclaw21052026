@@ -194,4 +194,49 @@ describe("startGmailWatcher", () => {
     });
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
+
+  it("clears existing renewInterval on re-entry to prevent interval leak", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.runCommandWithTimeout.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+
+      // First start - creates a renewal interval
+      await startGmailWatcher(createGmailConfig());
+      const timersAfterFirstStart = vi.getTimerCount();
+      expect(timersAfterFirstStart).toBeGreaterThanOrEqual(1);
+
+      // Second start (re-entry without stop) - the guard should clear the old
+      // interval before creating a new one, keeping the timer count stable.
+      await startGmailWatcher(createGmailConfig());
+      expect(vi.getTimerCount()).toBe(timersAfterFirstStart);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("only one renewal fires per tick after multiple starts", async () => {
+    vi.useFakeTimers();
+    try {
+      // Resolve watch-start immediately on every call
+      mocks.runCommandWithTimeout.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
+
+      // Start twice without stopping
+      await startGmailWatcher(createGmailConfig());
+      await startGmailWatcher(createGmailConfig());
+
+      // runCommandWithTimeout is called once per start (the gog watch start
+      // call).  After two successful starts it has been called twice.
+      expect(mocks.runCommandWithTimeout).toHaveBeenCalledTimes(2);
+
+      // Advance by one full renewal cycle.
+      // Default renewEveryMinutes = 720 (12 h) = 43_200_000 ms.
+      // If the old interval leaked, the callback would fire twice per cycle.
+      await vi.advanceTimersByTimeAsync(720 * 60_000);
+
+      // Only ONE renewal should have fired (the latest interval).
+      expect(mocks.runCommandWithTimeout).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
