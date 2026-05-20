@@ -49,7 +49,10 @@ const BUSY_ACTIVITY_STALE_THRESHOLD_MS = 25 * 60_000;
 // Keep these shared between the background health monitor and on-demand readiness
 // probes so both surfaces evaluate channel lifecycle windows consistently.
 export const DEFAULT_CHANNEL_STALE_EVENT_THRESHOLD_MS = 30 * 60_000;
-export const DEFAULT_CHANNEL_CONNECT_GRACE_MS = 120_000;
+// Widened from 120s so slow-startup channels (e.g. long-poll handshakes or
+// heavy first-page payloads) finish the full connect sequence before the
+// health monitor runs its first post-grace evaluation.
+export const DEFAULT_CHANNEL_CONNECT_GRACE_MS = 300_000;
 
 export function evaluateChannelHealth(
   snapshot: ChannelHealthSnapshot,
@@ -123,6 +126,24 @@ export function evaluateChannelHealth(
     if (eventAge > policy.staleEventThresholdMs) {
       return { healthy: false, reason: "stale-socket" };
     }
+  }
+  // Defense in depth against patch-merge oversights: `notePollingStart` now
+  // writes connected:false explicitly so a hung polling restart is normally
+  // caught by the connected===false branch above. But if a future code path
+  // forgets to clear the inherited connected flag on lifecycle start, this
+  // branch catches the same hang: connected:true paired with null
+  // lastConnectedAt and null lastTransportActivityAt after the grace window
+  // means the channel never reached its first transport event. Scoped to
+  // polling mode so webhook channels and channels without continuous transport
+  // tracking are not falsely flagged.
+  if (
+    snapshot.mode === "polling" &&
+    snapshot.connected === true &&
+    lastTransportActivityAt == null &&
+    snapshot.lastConnectedAt == null &&
+    lastStartAt != null
+  ) {
+    return { healthy: false, reason: "stale-socket" };
   }
   return { healthy: true, reason: "healthy" };
 }
