@@ -154,6 +154,15 @@ two-party event loops that do not go through the shared channel-turn kernel.
 
     ```typescript
     const storePath = api.runtime.agent.session.resolveStorePath(cfg);
+
+    // Prefer immutable reads for lookup/display hot paths.
+    const entry = api.runtime.agent.session.readSessionEntry(storePath, sessionKey);
+    const snapshot = api.runtime.agent.session.readSessionStoreSnapshot(storePath);
+    for (const [key, value] of api.runtime.agent.session.readSessionEntries(storePath)) {
+      // Iterate an immutable snapshot without cloning the mutable store.
+    }
+
+    // Use the compatibility clone only when you need a mutable whole-store copy.
     const store = api.runtime.agent.session.loadSessionStore(storePath);
     await api.runtime.agent.session.updateSessionStore(storePath, (nextStore) => {
       // Patch one entry without replacing the whole file from stale state.
@@ -162,7 +171,7 @@ two-party event loops that do not go through the shared channel-turn kernel.
     const filePath = api.runtime.agent.session.resolveSessionFilePath(cfg, sessionId);
     ```
 
-    Prefer `updateSessionStore(...)` or `updateSessionStoreEntry(...)` for runtime writes. They route through the Gateway-owned session-store writer, preserve concurrent updates, and reuse the hot cache. `saveSessionStore(...)` remains available for compatibility and offline maintenance-style rewrites.
+    Prefer `readSessionEntry(...)`, `readSessionEntries(...)`, or `readSessionStoreSnapshot(...)` for read-only lookups. They return immutable snapshot data and avoid the mutable full-store clone that `loadSessionStore(...)` keeps for compatibility. Prefer `updateSessionStore(...)` or `updateSessionStoreEntry(...)` for runtime writes. They route through the Gateway-owned session-store writer, preserve concurrent updates, and reuse the hot cache. `saveSessionStore(...)` remains available for compatibility and offline maintenance-style rewrites.
 
   </Accordion>
   <Accordion title="api.runtime.agent.defaults">
