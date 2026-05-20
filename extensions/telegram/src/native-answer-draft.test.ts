@@ -274,7 +274,7 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     await stream.stop();
 
     expect(stream.messageId()).toBe(42);
-    expect(stream.lastDeliveredText()).toBe("answer text");
+    expect(stream.lastDeliveredText?.()).toBe("answer text");
   });
 
   it("sendMayHaveLanded returns false after definitive sendMessage rejection", async () => {
