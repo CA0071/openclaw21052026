@@ -184,11 +184,30 @@ export function cloneSessionStoreRecord(
   return cloned;
 }
 
+function cloneJsonLikeValue<T>(value: T): T {
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => cloneJsonLikeValue(item)) as T;
+  }
+  const cloned: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    cloned[key] = cloneJsonLikeValue(child);
+  }
+  return cloned as T;
+}
+
 export function cloneSessionStoreSnapshot(
   store: Record<string, SessionEntry>,
   serialized?: string,
 ): SessionStoreSnapshot {
-  return deepFreeze(cloneSessionStoreRecord(store, serialized));
+  const cloned =
+    serialized === undefined
+      ? cloneJsonLikeValue(store)
+      : cloneSessionStoreRecord(store, serialized);
+  internSessionStoreLargeStrings(cloned);
+  return deepFreeze(cloned);
 }
 
 export function getSessionStoreTtl(): number {
