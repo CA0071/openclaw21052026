@@ -67,10 +67,16 @@ export type SubscribeEmbeddedPiSessionParams = {
   /** Agent identity for hook context — resolved from session config in attempt.ts. */
   agentId?: string;
   /**
-   * Exact raw names of non-plugin OpenClaw tools registered for this run.
+   * Exact raw names of all tools registered for this run.
    * When provided, MEDIA: passthrough requires an exact match instead of only
-   * a normalized-name collision with a trusted built-in.
+   * a normalized-name collision with a trusted tool.
    */
   builtinToolNames?: ReadonlySet<string>;
+  /**
+   * Exact raw names of active tools whose origin may emit local MEDIA: paths.
+   * The media helper still applies its static allowed-tool policy on top.
+   * MCP/external tools and non-bundled plugin overrides are intentionally excluded.
+   */
+  trustedLocalMediaToolNames?: ReadonlySet<string>;
   internalEvents?: AgentInternalEvent[];
 };
