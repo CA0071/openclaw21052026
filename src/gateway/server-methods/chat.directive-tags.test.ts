@@ -3108,6 +3108,176 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     expect(mockState.deleteMediaBufferCalls).toEqual([{ id: "saved-media", subdir: "inbound" }]);
   });
 
+  it("lets abort win when attachment preprocessing fails after cancellation", async () => {
+    createTranscriptFixture("openclaw-chat-send-abort-stage-error-");
+    mockState.finalText = "ok";
+    mockState.sessionEntry = {
+      modelProvider: "test-provider",
+      model: "vision-model",
+    };
+    mockState.modelCatalog = [
+      {
+        provider: "test-provider",
+        id: "vision-model",
+        name: "Vision model",
+        input: ["text", "image"],
+      },
+    ];
+    mockState.savedMediaResults = [
+      { path: "/home/user/.openclaw/media/inbound/report.pdf", contentType: "application/pdf" },
+    ];
+    mockState.sandboxWorkspace = { workspaceDir: "/sandbox/workspace" };
+    const stageError = Object.assign(new Error("ENOSPC: no space left on device"), {
+      code: "ENOSPC",
+    });
+    mockState.stageSandboxMediaError = stageError;
+    let releaseSave!: () => void;
+    mockState.saveMediaWait = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    const respond = vi.fn();
+    const abortRespond = vi.fn();
+    const context = createChatContext();
+    const pdf = Buffer.from("%PDF-1.4\n%µ¶\n1 0 obj\n<<>>\nendobj\n").toString("base64");
+    const runId = "idem-abort-stage-error";
+
+    const send = chatHandlers["chat.send"]({
+      params: {
+        sessionKey: "main",
+        message: "read this",
+        idempotencyKey: runId,
+        attachments: [
+          {
+            type: "file",
+            mimeType: "application/pdf",
+            fileName: "report.pdf",
+            content: pdf,
+          },
+        ],
+      },
+      respond: respond as unknown as Parameters<(typeof chatHandlers)["chat.send"]>[0]["respond"],
+      req: {} as never,
+      client: null,
+      isWebchatConnect: () => false,
+      context: context as GatewayRequestContext,
+    });
+
+    await waitForAssertion(() => {
+      expect(mockState.activeSaveMediaCalls).toBe(1);
+    });
+
+    await chatHandlers["chat.abort"]({
+      params: { sessionKey: "main", runId },
+      respond: abortRespond as unknown as Parameters<
+        (typeof chatHandlers)["chat.abort"]
+      >[0]["respond"],
+      req: {} as never,
+      client: null,
+      isWebchatConnect: () => false,
+      context: context as GatewayRequestContext,
+    });
+
+    expect(lastRespondCall(abortRespond)?.[0]).toBe(true);
+    expect(lastRespondCall(abortRespond)?.[1]).toEqual({
+      ok: true,
+      aborted: true,
+      runIds: [runId],
+    });
+
+    releaseSave();
+    await send;
+
+    expect(lastRespondCall(respond)?.[0]).toBe(true);
+    expect(lastRespondCall(respond)?.[1]).toEqual({ runId, status: "started" });
+    expect(lastRespondCall(respond)?.[2]).toBeUndefined();
+    expect(mockState.lastDispatchCtx).toBeUndefined();
+    expect(context.logGateway.error).not.toHaveBeenCalled();
+    expect(mockState.deleteMediaBufferCalls).toEqual([{ id: "saved-media", subdir: "inbound" }]);
+  });
+
+  it("cleans offloaded media when abort wins after attachment preprocessing", async () => {
+    createTranscriptFixture("openclaw-chat-send-abort-cleans-offload-");
+    mockState.finalText = "ok";
+    mockState.sessionEntry = {
+      modelProvider: "test-provider",
+      model: "vision-model",
+    };
+    mockState.modelCatalog = [
+      {
+        provider: "test-provider",
+        id: "vision-model",
+        name: "Vision model",
+        input: ["text", "image"],
+      },
+    ];
+    mockState.savedMediaResults = [
+      { path: "/home/user/.openclaw/media/inbound/report.pdf", contentType: "application/pdf" },
+    ];
+    mockState.sandboxWorkspace = { workspaceDir: "/sandbox/workspace" };
+    mockState.stagedRelativePaths = ["media/inbound/report.pdf"];
+    let releaseSave!: () => void;
+    mockState.saveMediaWait = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    const respond = vi.fn();
+    const abortRespond = vi.fn();
+    const context = createChatContext();
+    const pdf = Buffer.from("%PDF-1.4\n%µ¶\n1 0 obj\n<<>>\nendobj\n").toString("base64");
+    const runId = "idem-abort-clean-offload";
+
+    const send = chatHandlers["chat.send"]({
+      params: {
+        sessionKey: "main",
+        message: "read this",
+        idempotencyKey: runId,
+        attachments: [
+          {
+            type: "file",
+            mimeType: "application/pdf",
+            fileName: "report.pdf",
+            content: pdf,
+          },
+        ],
+      },
+      respond: respond as unknown as Parameters<(typeof chatHandlers)["chat.send"]>[0]["respond"],
+      req: {} as never,
+      client: null,
+      isWebchatConnect: () => false,
+      context: context as GatewayRequestContext,
+    });
+
+    await waitForAssertion(() => {
+      expect(mockState.activeSaveMediaCalls).toBe(1);
+    });
+
+    await chatHandlers["chat.abort"]({
+      params: { sessionKey: "main", runId },
+      respond: abortRespond as unknown as Parameters<
+        (typeof chatHandlers)["chat.abort"]
+      >[0]["respond"],
+      req: {} as never,
+      client: null,
+      isWebchatConnect: () => false,
+      context: context as GatewayRequestContext,
+    });
+
+    expect(lastRespondCall(abortRespond)?.[0]).toBe(true);
+    expect(lastRespondCall(abortRespond)?.[1]).toEqual({
+      ok: true,
+      aborted: true,
+      runIds: [runId],
+    });
+
+    releaseSave();
+    await send;
+
+    expect(lastRespondCall(respond)?.[0]).toBe(true);
+    expect(lastRespondCall(respond)?.[1]).toEqual({ runId, status: "started" });
+    expect(lastRespondCall(respond)?.[2]).toBeUndefined();
+    expect(mockState.lastDispatchCtx).toBeUndefined();
+    expect(mockState.deleteMediaBufferCalls).toEqual([{ id: "saved-media", subdir: "inbound" }]);
+  });
+
   it("logs chat.send attachment parse failures with stack details", async () => {
     createTranscriptFixture("openclaw-chat-send-attachment-parse-stack-");
     const respond = vi.fn();
