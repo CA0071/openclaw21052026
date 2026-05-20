@@ -170,7 +170,7 @@ async function compactCliTranscript(params: {
         compactionTarget: "budget",
         runtimeContext,
       },
-      resolveCompactionTimeoutMs(params.cfg),
+      resolveCompactionTimeoutMs(params.cfg, params.sessionAgentId),
     );
   } catch (error) {
     log.warn(
