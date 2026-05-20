@@ -3,7 +3,9 @@ import { createNativeTelegramAnswerDraftStream } from "./native-answer-draft.js"
 
 describe("createNativeTelegramAnswerDraftStream", () => {
   const createMockApi = () => {
-    const sendMessageDraft = vi.fn(async () => {});
+    const sendMessageDraft = vi.fn(
+      async (_chatId: unknown, _draftId: number, _text: string, _params?: unknown) => {},
+    );
     const sendMessage = vi.fn(async (_chatId: unknown, _text: string, _params?: unknown) => ({
       message_id: 42,
     }));
@@ -92,13 +94,13 @@ describe("createNativeTelegramAnswerDraftStream", () => {
 
     stream.update("First draft");
     await stream.flush();
-    const firstDraftId = sendMessageDraft.mock.calls[0]?.[1];
+    const firstDraftId = sendMessageDraft.mock.calls[0]![1];
 
     stream.forceNewMessage();
 
     stream.update("Second draft");
     await stream.flush();
-    const secondDraftId = sendMessageDraft.mock.calls[1]?.[1];
+    const secondDraftId = sendMessageDraft.mock.calls[1]![1];
 
     expect(firstDraftId).not.toBe(secondDraftId);
     expect(stream.messageId()).toBeUndefined();
@@ -115,7 +117,7 @@ describe("createNativeTelegramAnswerDraftStream", () => {
     stream.update(longText);
     await stream.flush();
 
-    const sentText = sendMessageDraft.mock.calls[0]?.[2] as string;
+    const sentText = sendMessageDraft.mock.calls[0]![2];
     expect(sentText.length).toBe(4096);
   });
 

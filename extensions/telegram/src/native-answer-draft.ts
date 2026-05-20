@@ -7,7 +7,6 @@ import {
   allocateTelegramDraftId,
   normalizeDraftText,
   resolveSendMessageDraftApi,
-  TELEGRAM_NATIVE_DRAFT_MAX_CHARS,
 } from "./native-draft-api.js";
 import { normalizeTelegramReplyToMessageId } from "./outbound-params.js";
 
@@ -67,7 +66,6 @@ export function createNativeTelegramAnswerDraftStream(params: {
   let lastSentParseMode: "HTML" | undefined;
   let previewRevision = 0;
   let pendingFullText = "";
-  let pendingParseMode: "HTML" | undefined;
   let messageSendAttempted = false;
 
   const draftThreadParams =
@@ -90,7 +88,6 @@ export function createNativeTelegramAnswerDraftStream(params: {
     }
 
     pendingFullText = trimmed;
-    pendingParseMode = renderedParseMode;
 
     if (renderedText === lastSentText && renderedParseMode === lastSentParseMode) {
       return true;
@@ -188,7 +185,6 @@ export function createNativeTelegramAnswerDraftStream(params: {
     lastSentParseMode = undefined;
     lastDeliveredText = "";
     pendingFullText = "";
-    pendingParseMode = undefined;
     previewRevision = 0;
     messageSendAttempted = false;
     loop.resetPending();
