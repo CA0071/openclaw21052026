@@ -413,6 +413,41 @@ describe("Session Store Cache", () => {
     expect(readSessionStoreSnapshot(storePath)["session:1"].origin?.provider).toBe("openai");
   });
 
+  it("does not tag snapshots with stats from writes racing after a disk read", async () => {
+    await saveSessionStore(
+      storePath,
+      createSingleSessionStore(createSessionEntry({ displayName: "Before race" })),
+    );
+    clearSessionStoreCacheForTest();
+
+    const afterRaceStore = createSingleSessionStore(
+      createSessionEntry({ displayName: "After cross-process race" }),
+    );
+    const originalReadFileSync = fs.readFileSync.bind(fs);
+    let wroteAfterRead = false;
+    const readSpy = vi.spyOn(fs, "readFileSync").mockImplementation((file, ...args) => {
+      const result = originalReadFileSync(
+        file,
+        ...(args as [Parameters<typeof fs.readFileSync>[1]]),
+      );
+      if (file === storePath && !wroteAfterRead) {
+        wroteAfterRead = true;
+        fs.writeFileSync(storePath, JSON.stringify(afterRaceStore, null, 2));
+        const bumped = new Date(Date.now() + 2_000);
+        fs.utimesSync(storePath, bumped, bumped);
+      }
+      return result;
+    });
+
+    const first = readSessionStoreSnapshot(storePath);
+    expect(first["session:1"].displayName).toBe("Before race");
+
+    readSpy.mockRestore();
+
+    const second = readSessionStoreSnapshot(storePath);
+    expect(second["session:1"].displayName).toBe("After cross-process race");
+  });
+
   it("publishes a new immutable snapshot after session store writes", async () => {
     await saveSessionStore(storePath, createSingleSessionStore());
 

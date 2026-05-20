@@ -389,8 +389,9 @@ export function loadSessionStore(
         store = parsed;
         serializedFromDisk = raw;
       }
-      fileStat = getFileStatSnapshot(storePath) ?? fileStat;
-      mtimeMs = fileStat?.mtimeMs;
+      // Cache with the stat observed before this read. If another process
+      // writes the file after readFileSync returns, a post-read stat could tag
+      // stale content as current and make future cache hits return old data.
       break;
     } catch {
       if (attempt < maxReadAttempts - 1) {
@@ -470,15 +471,14 @@ export function readSessionStoreSnapshot(storePath: string): SessionStoreSnapsho
   }
 
   const store = loadSessionStore(storePath);
-  const fileStat = getFileStatSnapshot(storePath) ?? currentFileStat;
   if (!isSessionStoreCacheEnabled()) {
     return cloneSessionStoreSnapshot(store);
   }
   return writeSessionStoreSnapshotCache({
     storePath,
     store,
-    mtimeMs: fileStat?.mtimeMs,
-    sizeBytes: fileStat?.sizeBytes,
+    mtimeMs: currentFileStat?.mtimeMs,
+    sizeBytes: currentFileStat?.sizeBytes,
   });
 }
 
