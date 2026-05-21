@@ -125,6 +125,14 @@ describe("registerPolicyDoctorChecks", () => {
       "policy/models-denied-provider",
       "policy/models-unapproved-provider",
       "policy/network-private-access-enabled",
+      "policy/gateway-non-loopback-bind",
+      "policy/gateway-auth-disabled",
+      "policy/gateway-rate-limit-missing",
+      "policy/gateway-control-ui-insecure",
+      "policy/gateway-tailscale-funnel",
+      "policy/gateway-remote-enabled",
+      "policy/gateway-http-endpoint-enabled",
+      "policy/gateway-http-url-fetch-unrestricted",
       "policy/secrets-inline-value",
       "policy/secrets-unmanaged-provider",
       "policy/secrets-denied-provider-source",
@@ -1484,6 +1492,120 @@ describe("registerPolicyDoctorChecks", () => {
     expect(result.findings).toEqual([]);
   });
 
+  it("reports gateway exposure settings denied by policy", async () => {
+    const configPath = join(workspaceDir, "openclaw.jsonc");
+    const cfg = {
+      ...cfgWithPolicy(),
+      gateway: {
+        bind: "lan",
+        auth: { mode: "none" },
+        controlUi: {
+          allowInsecureAuth: true,
+          dangerouslyDisableDeviceAuth: true,
+          dangerouslyAllowHostHeaderOriginFallback: true,
+        },
+        tailscale: { mode: "funnel" },
+        remote: { enabled: true },
+        http: {
+          endpoints: {
+            chatCompletions: {
+              enabled: true,
+              images: { allowUrl: true },
+            },
+            responses: {
+              enabled: true,
+              files: { allowUrl: true },
+              images: { allowUrl: true, urlAllowlist: ["images.example.test"] },
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawConfig;
+    await fs.writeFile(configPath, "{}", "utf-8");
+    await fs.writeFile(
+      join(workspaceDir, "policy.jsonc"),
+      JSON.stringify({
+        gateway: {
+          exposure: {
+            allowNonLoopbackBind: false,
+            allowTailscaleFunnel: false,
+          },
+          auth: {
+            requireAuth: true,
+            requireExplicitRateLimit: true,
+          },
+          controlUi: {
+            allowInsecure: false,
+          },
+          remote: {
+            allow: false,
+          },
+          http: {
+            denyEndpoints: ["chatCompletions", "responses"],
+            requireUrlAllowlists: true,
+          },
+        },
+      }),
+      "utf-8",
+    );
+
+    registerPolicyDoctorChecks();
+    const result = await runDoctorLintChecks(ctx(configPath, cfg));
+
+    expect(result.findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          checkId: "policy/gateway-non-loopback-bind",
+          severity: "error",
+          ocPath: "oc://openclaw.config/gateway/bind",
+          requirement: "oc://policy.jsonc/gateway/exposure/allowNonLoopbackBind",
+        }),
+        expect.objectContaining({
+          checkId: "policy/gateway-auth-disabled",
+          severity: "error",
+          ocPath: "oc://openclaw.config/gateway/auth/mode",
+          requirement: "oc://policy.jsonc/gateway/auth/requireAuth",
+        }),
+        expect.objectContaining({
+          checkId: "policy/gateway-rate-limit-missing",
+          severity: "error",
+          ocPath: "oc://openclaw.config/gateway/auth/rateLimit",
+          requirement: "oc://policy.jsonc/gateway/auth/requireExplicitRateLimit",
+        }),
+        expect.objectContaining({
+          checkId: "policy/gateway-control-ui-insecure",
+          severity: "error",
+          ocPath: "oc://openclaw.config/gateway/controlUi/allowInsecureAuth",
+          requirement: "oc://policy.jsonc/gateway/controlUi/allowInsecure",
+        }),
+        expect.objectContaining({
+          checkId: "policy/gateway-tailscale-funnel",
+          severity: "error",
+          ocPath: "oc://openclaw.config/gateway/tailscale/mode",
+          requirement: "oc://policy.jsonc/gateway/exposure/allowTailscaleFunnel",
+        }),
+        expect.objectContaining({
+          checkId: "policy/gateway-remote-enabled",
+          severity: "error",
+          ocPath: "oc://openclaw.config/gateway/remote/enabled",
+          requirement: "oc://policy.jsonc/gateway/remote/allow",
+        }),
+        expect.objectContaining({
+          checkId: "policy/gateway-http-endpoint-enabled",
+          severity: "error",
+          ocPath: "oc://openclaw.config/gateway/http/endpoints/chatCompletions/enabled",
+          requirement: "oc://policy.jsonc/gateway/http/denyEndpoints",
+        }),
+        expect.objectContaining({
+          checkId: "policy/gateway-http-url-fetch-unrestricted",
+          severity: "error",
+          ocPath: "oc://openclaw.config/gateway/http/endpoints/chatCompletions/images/allowUrl",
+          requirement: "oc://policy.jsonc/gateway/http/requireUrlAllowlists",
+        }),
+      ]),
+    );
+    expect(result.findings).toHaveLength(12);
+  });
   it("reports auth profiles missing required metadata or using unapproved modes", async () => {
     const configPath = join(workspaceDir, "openclaw.jsonc");
     const cfg = {

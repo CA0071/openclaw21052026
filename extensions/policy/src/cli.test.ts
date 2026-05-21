@@ -78,6 +78,7 @@ describe("policy commands", () => {
       modelProviders: [],
       modelRefs: [],
       network: [],
+      gatewayExposure: [],
       secrets: [],
       authProfiles: [],
     };

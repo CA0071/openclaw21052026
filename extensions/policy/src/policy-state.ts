@@ -22,6 +22,7 @@ export type PolicyEvidence = {
   readonly modelProviders: readonly PolicyModelProviderEvidence[];
   readonly modelRefs: readonly PolicyModelRefEvidence[];
   readonly network: readonly PolicyNetworkEvidence[];
+  readonly gatewayExposure: readonly PolicyGatewayExposureEvidence[];
   readonly secrets: readonly PolicySecretEvidence[];
   readonly authProfiles: readonly PolicyAuthProfileEvidence[];
 };
@@ -67,6 +68,25 @@ export type PolicyNetworkEvidence = {
   readonly id: string;
   readonly source: string;
   readonly value: boolean;
+};
+
+export type PolicyGatewayExposureEvidence = {
+  readonly id: string;
+  readonly kind:
+    | "auth"
+    | "authRateLimit"
+    | "bind"
+    | "controlUi"
+    | "httpEndpoint"
+    | "httpUrlFetch"
+    | "remote"
+    | "tailscale";
+  readonly source: string;
+  readonly value?: boolean | string;
+  readonly nonLoopback?: boolean;
+  readonly explicit?: boolean;
+  readonly endpoint?: string;
+  readonly hasAllowlist?: boolean;
 };
 
 export type PolicySecretEvidence = {
@@ -172,6 +192,7 @@ export function collectPolicyEvidence(
     modelProviders: scanPolicyModelProviders(cfg),
     modelRefs: scanPolicyModelRefs(cfg),
     network: scanPolicyNetwork(cfg),
+    gatewayExposure: scanPolicyGatewayExposure(cfg),
     secrets: scanPolicySecrets(cfg),
     authProfiles: scanPolicyAuthProfiles(cfg),
   };
@@ -295,6 +316,115 @@ export function scanPolicyNetwork(cfg: Record<string, unknown>): readonly Policy
       "oc://openclaw.config/tools/web/fetch/ssrfPolicy/allowIpv6UniqueLocalRange",
     ),
   ].filter((entry): entry is PolicyNetworkEvidence => entry !== undefined);
+}
+
+export function scanPolicyGatewayExposure(
+  cfg: Record<string, unknown>,
+): readonly PolicyGatewayExposureEvidence[] {
+  if (!isRecord(cfg.gateway)) {
+    return [];
+  }
+  const gateway = cfg.gateway;
+  const entries: PolicyGatewayExposureEvidence[] = [];
+  const bind = typeof gateway.bind === "string" ? gateway.bind : undefined;
+  if (bind !== undefined) {
+    entries.push({
+      id: "gateway-bind",
+      kind: "bind",
+      source: "oc://openclaw.config/gateway/bind",
+      value: bind,
+      nonLoopback: isGatewayNonLoopbackBind(bind),
+    });
+  }
+  if (typeof gateway.customBindHost === "string" && gateway.customBindHost.trim() !== "") {
+    entries.push({
+      id: "gateway-custom-bind-host",
+      kind: "bind",
+      source: "oc://openclaw.config/gateway/customBindHost",
+      value: gateway.customBindHost,
+      nonLoopback: !isLoopbackHost(gateway.customBindHost),
+    });
+  }
+
+  const auth = isRecord(gateway.auth) ? gateway.auth : {};
+  entries.push({
+    id: "gateway-auth-mode",
+    kind: "auth",
+    source: "oc://openclaw.config/gateway/auth/mode",
+    value: typeof auth.mode === "string" ? auth.mode : "token",
+    explicit: typeof auth.mode === "string",
+  });
+  entries.push({
+    id: "gateway-auth-rate-limit",
+    kind: "authRateLimit",
+    source: "oc://openclaw.config/gateway/auth/rateLimit",
+    value: isRecord(auth.rateLimit),
+    explicit: isRecord(auth.rateLimit),
+  });
+
+  const controlUi = isRecord(gateway.controlUi) ? gateway.controlUi : {};
+  pushGatewayBooleanEvidence(
+    entries,
+    "gateway-control-ui-enabled",
+    "controlUi",
+    controlUi.enabled,
+    "oc://openclaw.config/gateway/controlUi/enabled",
+  );
+  pushGatewayBooleanEvidence(
+    entries,
+    "gateway-control-ui-insecure-auth",
+    "controlUi",
+    controlUi.allowInsecureAuth,
+    "oc://openclaw.config/gateway/controlUi/allowInsecureAuth",
+  );
+  pushGatewayBooleanEvidence(
+    entries,
+    "gateway-control-ui-device-auth-disabled",
+    "controlUi",
+    controlUi.dangerouslyDisableDeviceAuth,
+    "oc://openclaw.config/gateway/controlUi/dangerouslyDisableDeviceAuth",
+  );
+  pushGatewayBooleanEvidence(
+    entries,
+    "gateway-control-ui-host-origin-fallback",
+    "controlUi",
+    controlUi.dangerouslyAllowHostHeaderOriginFallback,
+    "oc://openclaw.config/gateway/controlUi/dangerouslyAllowHostHeaderOriginFallback",
+  );
+
+  const tailscale = isRecord(gateway.tailscale) ? gateway.tailscale : {};
+  if (typeof tailscale.mode === "string") {
+    entries.push({
+      id: "gateway-tailscale-mode",
+      kind: "tailscale",
+      source: "oc://openclaw.config/gateway/tailscale/mode",
+      value: tailscale.mode,
+    });
+  }
+
+  const remote = isRecord(gateway.remote) ? gateway.remote : {};
+  if (gateway.mode === "remote") {
+    entries.push({
+      id: "gateway-mode-remote",
+      kind: "remote",
+      source: "oc://openclaw.config/gateway/mode",
+      value: "remote",
+    });
+  }
+  if (remote.enabled === true) {
+    entries.push({
+      id: "gateway-remote-enabled",
+      kind: "remote",
+      source: "oc://openclaw.config/gateway/remote/enabled",
+      value: true,
+    });
+  }
+
+  const http = isRecord(gateway.http) ? gateway.http : {};
+  const endpoints = isRecord(http.endpoints) ? http.endpoints : {};
+  pushGatewayHttpEndpointEvidence(entries, endpoints, "chatCompletions");
+  pushGatewayHttpEndpointEvidence(entries, endpoints, "responses");
+  return entries.toSorted((a, b) => a.source.localeCompare(b.source));
 }
 
 export function scanPolicySecrets(cfg: Record<string, unknown>): readonly PolicySecretEvidence[] {
@@ -651,6 +781,84 @@ function networkBooleanEvidence(
 ): PolicyNetworkEvidence | undefined {
   const value = readBooleanPath(cfg, path);
   return value === undefined ? undefined : { id, source, value };
+}
+
+function pushGatewayBooleanEvidence(
+  entries: PolicyGatewayExposureEvidence[],
+  id: string,
+  kind: PolicyGatewayExposureEvidence["kind"],
+  value: unknown,
+  source: string,
+): void {
+  if (typeof value !== "boolean") {
+    return;
+  }
+  entries.push({ id, kind, source, value });
+}
+
+function pushGatewayHttpEndpointEvidence(
+  entries: PolicyGatewayExposureEvidence[],
+  endpoints: Record<string, unknown>,
+  endpoint: "chatCompletions" | "responses",
+): void {
+  const config = endpoints[endpoint];
+  if (!isRecord(config)) {
+    return;
+  }
+  const source = `oc://openclaw.config/gateway/http/endpoints/${endpoint}`;
+  if (config.enabled === true) {
+    entries.push({
+      id: `gateway-http-${endpoint}`,
+      kind: "httpEndpoint",
+      source: `${source}/enabled`,
+      value: true,
+      endpoint,
+    });
+  }
+  if (endpoint === "chatCompletions") {
+    pushGatewayHttpUrlFetchEvidence(entries, source, endpoint, ["images"], config.images);
+    return;
+  }
+  pushGatewayHttpUrlFetchEvidence(entries, source, endpoint, ["files"], config.files);
+  const files = isRecord(config.files) ? config.files : {};
+  pushGatewayHttpUrlFetchEvidence(entries, source, endpoint, ["files", "pdf"], files.pdf);
+  pushGatewayHttpUrlFetchEvidence(entries, source, endpoint, ["images"], config.images);
+}
+
+function pushGatewayHttpUrlFetchEvidence(
+  entries: PolicyGatewayExposureEvidence[],
+  endpointSource: string,
+  endpoint: string,
+  path: readonly string[],
+  value: unknown,
+): void {
+  if (!isRecord(value) || value.allowUrl !== true) {
+    return;
+  }
+  entries.push({
+    id: `gateway-http-${endpoint}-${path.join("-")}-url-fetch`,
+    kind: "httpUrlFetch",
+    source: `${endpointSource}/${path.map(ocPathSegment).join("/")}/allowUrl`,
+    value: true,
+    endpoint,
+    hasAllowlist:
+      Array.isArray(value.urlAllowlist) &&
+      value.urlAllowlist.some((entry) => typeof entry === "string" && entry.trim() !== ""),
+  });
+}
+
+function isGatewayNonLoopbackBind(value: string): boolean {
+  return value === "auto" || value === "lan" || value === "custom" || value === "tailnet";
+}
+
+function isLoopbackHost(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized.startsWith("127.")
+  );
 }
 
 function readBooleanPath(value: unknown, path: readonly string[]): boolean | undefined {
