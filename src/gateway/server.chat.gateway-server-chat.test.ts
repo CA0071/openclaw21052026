@@ -874,6 +874,194 @@ describe("gateway server chat", () => {
     });
   });
 
+  test("marks a running webchat session failed when dispatch rejects before a reply", async () => {
+    await withMainSessionStore(async () => {
+      await writeSessionStore({
+        entries: {
+          main: {
+            sessionId: "sess-main",
+            updatedAt: 1_000,
+            status: "running",
+            startedAt: 900,
+          },
+        },
+      });
+      dispatchInboundMessageMock.mockRejectedValueOnce(new Error("provider rejected request"));
+      const subscribeRes = await rpcReq(ws, "sessions.subscribe", {});
+      expect(subscribeRes.ok).toBe(true);
+
+      const errorPromise = onceMessage(
+        ws,
+        (o) =>
+          o.type === "event" &&
+          o.event === "chat" &&
+          o.payload?.state === "error" &&
+          o.payload?.runId === "idem-dispatch-error-1",
+        8_000,
+      );
+      const sessionsChangedPromise = onceMessage(
+        ws,
+        (o) =>
+          o.type === "event" &&
+          o.event === "sessions.changed" &&
+          o.payload?.phase === "error" &&
+          o.payload?.runId === "idem-dispatch-error-1",
+        8_000,
+      );
+      const res = await rpcReq(ws, "chat.send", {
+        sessionKey: "main",
+        message: "run: pwd",
+        idempotencyKey: "idem-dispatch-error-1",
+      });
+      expect(res.ok).toBe(true);
+      await errorPromise;
+      const sessionsChanged = await sessionsChangedPromise;
+      expectRecordFields(sessionsChanged.payload, {
+        sessionId: "sess-main",
+        kind: "direct",
+        status: "failed",
+      });
+      expectRecordFields((sessionsChanged.payload as { session?: unknown }).session, {
+        key: "agent:main:main",
+        sessionId: "sess-main",
+        kind: "direct",
+        status: "failed",
+      });
+
+      const sessionsRes = await rpcReq<{ sessions?: unknown[] }>(ws, "sessions.list", {});
+      expect(sessionsRes.ok).toBe(true);
+      const session = sessionsRes.payload?.sessions?.find(
+        (row): row is Record<string, unknown> =>
+          Boolean(row) &&
+          typeof row === "object" &&
+          (row as { key?: unknown }).key === "agent:main:main",
+      );
+      expectRecordFields(session, {
+        status: "failed",
+        hasActiveRun: false,
+      });
+      expect(typeof session.startedAt).toBe("number");
+      expect(typeof session.endedAt).toBe("number");
+      expect(typeof session.runtimeMs).toBe("number");
+    });
+  });
+
+  test("keeps an aborted webchat session from being overwritten as failed", async () => {
+    await withMainSessionStore(async () => {
+      await writeSessionStore({
+        entries: {
+          main: {
+            sessionId: "sess-main",
+            updatedAt: 1_000,
+            status: "running",
+            startedAt: 900,
+          },
+        },
+      });
+      const runId = "idem-dispatch-abort-error-1";
+      let rejectAfterAbort: (() => void) | undefined;
+      const rejectedAfterAbort = new Promise<void>((resolve) => {
+        rejectAfterAbort = resolve;
+      });
+      let continueAfterAbortLifecycle: (() => void) | undefined;
+      const afterAbortLifecycle = new Promise<void>((resolve) => {
+        continueAfterAbortLifecycle = resolve;
+      });
+      const readProperty = (value: unknown, key: string): unknown =>
+        value && typeof value === "object"
+          ? Object.getOwnPropertyDescriptor(value, key)?.value
+          : undefined;
+      dispatchInboundMessageMock.mockImplementationOnce(async (params: unknown) => {
+        const signal = readProperty(readProperty(params, "replyOptions"), "abortSignal");
+        if (!(signal instanceof AbortSignal)) {
+          throw new Error("expected dispatch abort signal");
+        }
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) {
+            resolve();
+            return;
+          }
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        await afterAbortLifecycle;
+        rejectAfterAbort?.();
+        const err = new Error("operation aborted");
+        err.name = "AbortError";
+        throw err;
+      });
+
+      const abortedPromise = onceMessage(
+        ws,
+        (o) =>
+          o.type === "event" &&
+          o.event === "chat" &&
+          o.payload?.state === "aborted" &&
+          o.payload?.runId === runId,
+        8_000,
+      );
+      await sendChatAndExpectStarted(runId, "hold chat run open");
+      await abortChatRun(runId);
+      await abortedPromise;
+
+      await vi.waitFor(async () => {
+        const sessionsRes = await rpcReq<{ sessions?: unknown[] }>(ws, "sessions.list", {});
+        expect(sessionsRes.ok).toBe(true);
+        const session = sessionsRes.payload?.sessions?.find(
+          (row): row is Record<string, unknown> =>
+            Boolean(row) &&
+            typeof row === "object" &&
+            (row as { key?: unknown }).key === "agent:main:main",
+        );
+        expectRecordFields(session, {
+          status: "timeout",
+          hasActiveRun: false,
+        });
+      });
+
+      continueAfterAbortLifecycle?.();
+      await rejectedAfterAbort;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const sessionsRes = await rpcReq<{ sessions?: unknown[] }>(ws, "sessions.list", {});
+      expect(sessionsRes.ok).toBe(true);
+      const session = sessionsRes.payload?.sessions?.find(
+        (row): row is Record<string, unknown> =>
+          Boolean(row) &&
+          typeof row === "object" &&
+          (row as { key?: unknown }).key === "agent:main:main",
+      );
+      expectRecordFields(session, {
+        status: "timeout",
+        hasActiveRun: false,
+      });
+    });
+  });
+
+  test("classifies post-dispatch agent cleanup errors as non-session-failing", async () => {
+    const { resolveChatDispatchErrorFailureMode } = await import("./server-methods/chat.js");
+
+    expect(
+      resolveChatDispatchErrorFailureMode({
+        aborted: false,
+        dispatchCompleted: true,
+        agentRunStarted: true,
+      }),
+    ).toBe("skip-completed-agent-cleanup");
+    expect(
+      resolveChatDispatchErrorFailureMode({
+        aborted: false,
+        dispatchCompleted: false,
+        agentRunStarted: true,
+      }),
+    ).toBe("fail-session");
+    expect(
+      resolveChatDispatchErrorFailureMode({
+        aborted: true,
+        dispatchCompleted: true,
+        agentRunStarted: true,
+      }),
+    ).toBe("skip-aborted");
+  });
+
   test("routes block-streamed /btw replies through side-result events", async () => {
     await withMainSessionStore(async (dir) => {
       await fs.writeFile(
