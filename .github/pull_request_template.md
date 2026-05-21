@@ -1,3 +1,7 @@
+## PR Template Options
+
+For small changes, you can use the [quick fix template](https://github.com/openclaw/openclaw/compare?template=quick_fix.md). For broader changes, continue with this full template or use `?template=full_change.md` on the compare URL.
+
 ## Summary
 
 Describe the problem and fix in 2–5 bullets:
@@ -78,7 +82,7 @@ For bug fixes or regressions, name the smallest reliable test coverage that shou
 
 ## User-visible / Behavior Changes
 
-List user-visible changes (including defaults/config).  
+List user-visible changes (including defaults/config).
 If none, write `None`.
 
 ## Diagram (if applicable)
