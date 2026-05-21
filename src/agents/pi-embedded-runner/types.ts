@@ -6,6 +6,7 @@ import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
 } from "../pi-embedded-messaging.types.js";
+import type { EmbeddedRunStageSummary } from "./run/attempt-stage-timing.js";
 
 export type EmbeddedPiAgentMeta = {
   sessionId: string;
@@ -126,6 +127,7 @@ export type EmbeddedRunFailureSignal = {
 
 export type EmbeddedPiRunMeta = {
   durationMs: number;
+  prepStages?: EmbeddedRunStageSummary;
   agentMeta?: EmbeddedPiAgentMeta;
   aborted?: boolean;
   systemPromptReport?: SessionSystemPromptReport;
