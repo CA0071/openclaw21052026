@@ -4,6 +4,10 @@ Docs: https://docs.openclaw.ai
 
 ## 2026.5.20
 
+### Features
+
+- Control UI: dynamically set `document.title` to the active agent's name (e.g. `Milly · OpenClaw`) so multi-agent operators can disambiguate Control UI tabs in the browser tab strip and Cmd-` switcher. Falls back to agent id, then `Control`, when no identity is loaded. Composes with the in-flight static `gateway.controlUi.title` work in PR #51067 (config title will take precedence once wired). Adds an Appearance › Browser tab toggle (default: Agent name) so users who prefer the static `OpenClaw Control` title can opt out, persisted in the existing UI settings store. Fixes #80942.
+
 ### Changes
 
 - Exec approvals: remove the old `cat SKILL.md && printf ... && <skill-wrapper>` allowlist compatibility path so skill files must be loaded with the read tool and only the real skill executable is auto-allowed.
