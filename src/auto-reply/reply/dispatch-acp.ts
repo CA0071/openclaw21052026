@@ -215,9 +215,6 @@ async function finalizeAcpTurnOutput(params: {
   ttsAccountId?: string;
   shouldEmitResolvedIdentityNotice: boolean;
 }): Promise<boolean> {
-  await params.delivery.settleVisibleText();
-  let queuedFinal =
-    params.delivery.hasDeliveredVisibleText() && !params.delivery.hasFailedVisibleTextDelivery();
   const ttsMode = resolveConfiguredTtsMode(params.cfg, {
     agentId: params.agentId,
     channelId: params.ttsChannel,
@@ -236,8 +233,22 @@ async function finalizeAcpTurnOutput(params: {
   const canAttemptFinalTts =
     ttsStatus != null && !(ttsStatus.autoMode === "inbound" && !params.inboundAudio);
 
+  const willAttemptFinalTts = ttsMode === "final" && hasAccumulatedBlockText && canAttemptFinalTts;
+
+  // Only defer settling visible text for channels that deliver text inline as a
+  // voice-message caption (e.g. Telegram). Other channels send voice and text
+  // separately, so deferral just delays visible text with no benefit.
+  const CAPTIONED_VOICE_CHANNELS = new Set(["telegram"]);
+  const shouldDeferTextForTts =
+    willAttemptFinalTts && CAPTIONED_VOICE_CHANNELS.has(params.ttsChannel ?? "");
+  if (!shouldDeferTextForTts) {
+    await params.delivery.settleVisibleText();
+  }
+  let queuedFinal =
+    params.delivery.hasDeliveredVisibleText() && !params.delivery.hasFailedVisibleTextDelivery();
+
   let finalMediaDelivered = false;
-  if (ttsMode === "final" && hasAccumulatedBlockText && canAttemptFinalTts) {
+  if (willAttemptFinalTts) {
     try {
       const { maybeApplyTtsToPayload } = await loadDispatchAcpTtsRuntime();
       const ttsSyntheticReply = await maybeApplyTtsToPayload({
@@ -255,13 +266,14 @@ async function finalizeAcpTurnOutput(params: {
           "final",
           markReplyPayloadAsTtsSupplement(
             {
+              ...(shouldDeferTextForTts ? { text: accumulatedVisibleBlockText } : {}),
               mediaUrl: ttsSyntheticReply.mediaUrl,
               audioAsVoice: ttsSyntheticReply.audioAsVoice,
               spokenText: accumulatedBlockTtsText,
               trustedLocalMedia: true,
             },
             accumulatedBlockTtsText,
-            { visibleTextAlreadyDelivered: true },
+            shouldDeferTextForTts ? undefined : { visibleTextAlreadyDelivered: true },
           ),
         );
         queuedFinal = queuedFinal || delivered;
@@ -269,6 +281,12 @@ async function finalizeAcpTurnOutput(params: {
       }
     } catch (err) {
       logVerbose(`dispatch-acp: accumulated ACP block TTS failed: ${formatErrorMessage(err)}`);
+    }
+    if (!finalMediaDelivered && shouldDeferTextForTts) {
+      await params.delivery.settleVisibleText();
+      queuedFinal =
+        params.delivery.hasDeliveredVisibleText() &&
+        !params.delivery.hasFailedVisibleTextDelivery();
     }
   }
 
