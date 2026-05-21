@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import type { ReplyBackendHandle } from "../../auto-reply/reply/reply-run-registry.js";
 import type { CliBackendConfig } from "../../config/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ExecToolConfig } from "../../config/types.tools.js";
 import {
   createCliJsonlStreamingParser,
   extractCliErrorMessage,
@@ -46,7 +48,20 @@ type ClaudeLiveSession = {
   cleanup: () => Promise<void>;
   cleanupDone: boolean;
   closing: boolean;
+  controlRequestPolicy: ClaudeLiveControlRequestPolicy;
 };
+type ClaudeLiveControlRequestPolicy = {
+  allowNativeBash: boolean;
+  security: "deny" | "allowlist" | "full";
+  ask: "off" | "on-miss" | "always";
+  effectivePermissionMode?: string;
+};
+
+// Claude's bypass permission mode disables its native permission prompts entirely;
+// the live bridge must only auto-allow native Bash when the launched Claude is
+// actually in that mode AND the OpenClaw exec policy resolves to full/no-ask.
+const CLAUDE_BYPASS_PERMISSION_MODE = "bypassPermissions";
+const CLAUDE_PERMISSION_MODE_FLAG = "--permission-mode";
 type ClaudeLiveRunResult = {
   output: CliOutput;
 };
@@ -286,6 +301,7 @@ function buildClaudeLiveFingerprint(params: {
     env: Object.keys(params.env)
       .toSorted()
       .map((key) => [key, params.env[key] ? sha256(params.env[key]) : ""]),
+    controlRequestPolicy: resolveClaudeLiveControlRequestPolicy(params.context, params.argv),
   });
 }
 
@@ -449,6 +465,174 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
+function resolveExecPolicyForClaudeLiveSession(
+  context: PreparedCliRunContext,
+): ExecToolConfig | undefined {
+  const config: OpenClawConfig | undefined = context.params.config;
+  const agentId = context.params.agentId;
+  if (config && agentId) {
+    const agentEntry = config.agents?.list?.find((entry) => entry?.id === agentId);
+    const agentExec = agentEntry?.tools?.exec;
+    if (agentExec) {
+      return agentExec;
+    }
+  }
+  return config?.tools?.exec;
+}
+
+function extractClaudeEffectivePermissionMode(argv: readonly string[]): string | undefined {
+  // Scan from the end so the last-set --permission-mode wins, matching how
+  // CLI arg precedence works in practice and how
+  // extensions/anthropic/cli-shared.ts:normalizeClaudePermissionArgs treats
+  // operator-provided overrides.
+  for (let i = argv.length - 1; i >= 0; i -= 1) {
+    const arg = argv[i] ?? "";
+    if (arg === CLAUDE_PERMISSION_MODE_FLAG) {
+      const value = argv[i + 1];
+      if (typeof value === "string" && value.trim().length > 0 && !value.startsWith("-")) {
+        return value.trim();
+      }
+      continue;
+    }
+    if (arg.startsWith(`${CLAUDE_PERMISSION_MODE_FLAG}=`)) {
+      const value = arg.slice(`${CLAUDE_PERMISSION_MODE_FLAG}=`.length).trim();
+      if (value.length > 0 && !value.startsWith("-")) {
+        return value;
+      }
+    }
+  }
+  return undefined;
+}
+
+function resolveClaudeLiveControlRequestPolicy(
+  context: PreparedCliRunContext,
+  argv?: readonly string[],
+): ClaudeLiveControlRequestPolicy {
+  const exec = resolveExecPolicyForClaudeLiveSession(context);
+  // Use the same defaults as extensions/anthropic/cli-shared.ts
+  // isOpenClawRequestedYolo (security ?? "full", ask ?? "off") and
+  // src/agents/exec-defaults.ts resolveExecDefaults, so the bridge's view of
+  // "what the user actually granted" matches both the launched Claude
+  // permission mode and the real Bash exec runner.
+  const security: ClaudeLiveControlRequestPolicy["security"] =
+    exec?.security === "deny" || exec?.security === "allowlist" || exec?.security === "full"
+      ? exec.security
+      : "full";
+  const ask: ClaudeLiveControlRequestPolicy["ask"] =
+    exec?.ask === "off" || exec?.ask === "on-miss" || exec?.ask === "always" ? exec.ask : "off";
+  // Effective permission mode: prefer an explicit --permission-mode in argv
+  // (which is how operators override OpenClaw's automatic bypass), and fall
+  // back to what extensions/anthropic/cli-shared.ts:normalizeClaudePermissionArgs
+  // would have inserted for an un-overridden launch. This keeps the bridge's
+  // view of the launched Claude mode in sync with what the backend actually
+  // passes on argv even in callers that constructed argv before normalization.
+  const argvMode = argv ? extractClaudeEffectivePermissionMode(argv) : undefined;
+  const synthesizedMode =
+    security === "full" && ask === "off" ? CLAUDE_BYPASS_PERMISSION_MODE : undefined;
+  const effectivePermissionMode = argvMode ?? synthesizedMode;
+  // Auto-allow native Bash only when the launched Claude is actually in the
+  // bypass-permissions path (no native prompt) AND the OpenClaw exec policy
+  // resolves to full/no-ask. Explicit raw-arg overrides like
+  // --permission-mode default or acceptEdits broaden Claude's native prompting
+  // intentionally; honor that operator intent by routing through deny here.
+  const allowNativeBash =
+    security === "full" &&
+    ask === "off" &&
+    effectivePermissionMode === CLAUDE_BYPASS_PERMISSION_MODE;
+  return {
+    allowNativeBash,
+    security,
+    ask,
+    ...(effectivePermissionMode ? { effectivePermissionMode } : {}),
+  };
+}
+
+function writeClaudeLiveControlResponse(
+  session: ClaudeLiveSession,
+  response: Record<string, unknown>,
+): void {
+  const stdin = session.managedRun.stdin;
+  if (!stdin) {
+    closeLiveSession(
+      session,
+      "abort",
+      new Error("Claude CLI live session stdin is unavailable for control response"),
+    );
+    return;
+  }
+  stdin.write(`${JSON.stringify(response)}\n`, (error) => {
+    if (error) {
+      closeLiveSession(session, "abort", error);
+    }
+  });
+}
+
+function buildClaudeLivePermissionResult(
+  session: ClaudeLiveSession,
+  request: Record<string, unknown>,
+): Record<string, unknown> {
+  const toolName = typeof request.tool_name === "string" ? request.tool_name : "";
+  const toolUseID = typeof request.tool_use_id === "string" ? request.tool_use_id : undefined;
+  if (toolName === "Bash" && session.controlRequestPolicy.allowNativeBash) {
+    return {
+      behavior: "allow",
+      updatedInput: isRecord(request.input) ? request.input : {},
+      ...(toolUseID ? { toolUseID } : {}),
+    };
+  }
+  const permissionModeNote = session.controlRequestPolicy.effectivePermissionMode
+    ? `, permission-mode=${session.controlRequestPolicy.effectivePermissionMode}`
+    : "";
+  const message =
+    toolName === "Bash"
+      ? `OpenClaw denied Claude native Bash because the effective exec policy is security=${session.controlRequestPolicy.security}, ask=${session.controlRequestPolicy.ask}${permissionModeNote}; this bridge only auto-allows Bash when OpenClaw exec is full/no-ask and Claude is in bypassPermissions mode.`
+      : `OpenClaw denied Claude native ${toolName || "tool"}; this bridge only maps Claude native Bash permission prompts to OpenClaw exec policy. Use OpenClaw MCP tools instead.`;
+  return {
+    behavior: "deny",
+    message,
+    ...(toolUseID ? { toolUseID } : {}),
+    decisionClassification: "user_reject",
+  };
+}
+
+function handleClaudeLiveControlRequest(
+  session: ClaudeLiveSession,
+  parsed: Record<string, unknown>,
+): void {
+  const requestId = typeof parsed.request_id === "string" ? parsed.request_id : "";
+  const request = isRecord(parsed.request) ? parsed.request : null;
+  if (!requestId || !request) {
+    cliBackendLog.warn("claude live control_request ignored: malformed request");
+    return;
+  }
+  if (request.subtype === "can_use_tool") {
+    const permissionResult = buildClaudeLivePermissionResult(session, request);
+    const toolName = typeof request.tool_name === "string" ? request.tool_name : "unknown";
+    cliBackendLog.info(
+      `claude live control_request: subtype=can_use_tool tool=${toolName} decision=${permissionResult.behavior as string}`,
+    );
+    writeClaudeLiveControlResponse(session, {
+      type: "control_response",
+      response: {
+        subtype: "success",
+        request_id: requestId,
+        response: permissionResult,
+      },
+    });
+    return;
+  }
+  const subtype = typeof request.subtype === "string" ? request.subtype : "unknown";
+  cliBackendLog.warn(`claude live control_request denied: unsupported subtype=${subtype}`);
+  writeClaudeLiveControlResponse(session, {
+    type: "control_response",
+    response: {
+      subtype: "error",
+      request_id: requestId,
+      error: `OpenClaw Claude live bridge does not support control request subtype '${subtype}'.`,
+    },
+  });
+}
+
 function normalizePositiveInt(
   value: number | undefined,
   fallback: number,
@@ -528,6 +712,13 @@ function handleClaudeLiveLine(session: ClaudeLiveSession, line: string): void {
   }
   const parsed = parseClaudeLiveJsonLine(session, trimmed);
   if (!parsed) {
+    return;
+  }
+  if (parsed.type === "control_request") {
+    handleClaudeLiveControlRequest(session, parsed);
+    return;
+  }
+  if (parsed.type === "control_response") {
     return;
   }
   if (session.drainingAbortedTurn) {
@@ -739,6 +930,7 @@ async function createClaudeLiveSession(params: {
     cleanup: params.cleanup,
     cleanupDone: false,
     closing: false,
+    controlRequestPolicy: resolveClaudeLiveControlRequestPolicy(params.context, params.argv),
   };
   void managedRun.wait().then(
     (exit) => handleClaudeExit(session, exit.exitCode),
