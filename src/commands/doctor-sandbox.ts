@@ -161,10 +161,65 @@ type SandboxImageCheck = {
   updateConfig: (image: string) => void;
 };
 
+export type SandboxRegistryFileIssue = LegacySandboxRegistryInspection & {
+  exists: true;
+};
+
+export type SandboxImageIssue =
+  | {
+      kind: "docker-unavailable";
+      mode: string;
+      path: string;
+      message: string;
+      fixHint: string;
+    }
+  | {
+      kind: "browser-backend-unsupported";
+      backend: string;
+      path: string;
+      message: string;
+      fixHint: string;
+    }
+  | {
+      kind: "missing-image";
+      imageKind: "base" | "browser";
+      image: string;
+      path: string;
+      buildScript?: string;
+      message: string;
+      fixHint: string;
+    };
+
+export type SandboxScopeWarning = {
+  agentId: string | undefined;
+  overrides: readonly string[];
+  path: string;
+  message: string;
+  fixHint: string;
+};
+
+export type SandboxImageRepairResult = {
+  config: OpenClawConfig;
+  changes: string[];
+  warnings: string[];
+};
+
+async function emitSandboxRepairNote(
+  prompter: Pick<DoctorPrompter, "note">,
+  message: string,
+  title: string,
+): Promise<void> {
+  if (prompter.note) {
+    await prompter.note(message, title);
+    return;
+  }
+  note(message, title);
+}
+
 async function handleMissingSandboxImage(
   params: SandboxImageCheck,
   runtime: RuntimeEnv,
-  prompter: DoctorPrompter,
+  prompter: Pick<DoctorPrompter, "confirmRuntimeRepair" | "note">,
 ) {
   const exists = await dockerImageExists(params.image);
   if (exists) {
@@ -174,7 +229,8 @@ async function handleMissingSandboxImage(
   const buildHint = params.buildScript
     ? `Build it with ${params.buildScript}.`
     : "Build or pull it first.";
-  note(`Sandbox ${params.kind} image missing: ${params.image}. ${buildHint}`, "Sandbox");
+  const message = `Sandbox ${params.kind} image missing: ${params.image}. ${buildHint}`;
+  await emitSandboxRepairNote(prompter, message, "Sandbox");
 
   let built = false;
   if (params.buildScript) {
@@ -190,6 +246,116 @@ async function handleMissingSandboxImage(
   if (built) {
     return;
   }
+}
+
+export async function detectSandboxRegistryFileIssues(): Promise<
+  readonly SandboxRegistryFileIssue[]
+> {
+  return (await inspectLegacySandboxRegistryFiles()).filter(
+    (file): file is SandboxRegistryFileIssue => file.exists,
+  );
+}
+
+function buildSandboxImageIssue(params: {
+  imageKind: "base" | "browser";
+  image: string;
+  path: string;
+  buildScript?: string;
+}): SandboxImageIssue {
+  const buildHint = params.buildScript
+    ? `Build it with ${params.buildScript}.`
+    : "Build or pull it first.";
+  return {
+    kind: "missing-image",
+    imageKind: params.imageKind,
+    image: params.image,
+    path: params.path,
+    buildScript: params.buildScript,
+    message: `Sandbox ${params.imageKind} image missing: ${params.image}.`,
+    fixHint: buildHint,
+  };
+}
+
+function sandboxImageIssueWarning(issue: { message: string; fixHint?: string }): string {
+  return issue.fixHint ? `${issue.message} ${issue.fixHint}` : issue.message;
+}
+
+export async function detectSandboxImageIssues(
+  cfg: OpenClawConfig,
+): Promise<readonly SandboxImageIssue[]> {
+  const sandbox = cfg.agents?.defaults?.sandbox;
+  const mode = sandbox?.mode ?? "off";
+  if (!sandbox || mode === "off") {
+    return [];
+  }
+
+  const backend = resolveSandboxBackend(cfg);
+  if (backend !== "docker") {
+    if (sandbox.browser?.enabled) {
+      return [
+        {
+          kind: "browser-backend-unsupported",
+          backend,
+          path: "agents.defaults.sandbox.backend",
+          message: `Sandbox backend "${backend}" selected. Docker browser health checks are skipped; browser sandbox currently requires the docker backend.`,
+          fixHint:
+            "Use the docker sandbox backend for browser sandboxing or disable sandbox.browser.enabled.",
+        },
+      ];
+    }
+    return [];
+  }
+
+  const dockerAvailable = await isDockerAvailable();
+  if (!dockerAvailable) {
+    return [
+      {
+        kind: "docker-unavailable",
+        mode,
+        path: "agents.defaults.sandbox.mode",
+        message: `Sandbox mode is enabled (mode: "${mode}") but Docker is not available.`,
+        fixHint:
+          "Install Docker and restart the gateway, or disable sandbox mode with `openclaw config set agents.defaults.sandbox.mode off`.",
+      },
+    ];
+  }
+
+  const issues: SandboxImageIssue[] = [];
+  const dockerImage = resolveSandboxDockerImage(cfg);
+  if (!(await dockerImageExists(dockerImage))) {
+    issues.push(
+      buildSandboxImageIssue({
+        imageKind: "base",
+        image: dockerImage,
+        path: "agents.defaults.sandbox.docker.image",
+        buildScript:
+          dockerImage === DEFAULT_SANDBOX_COMMON_IMAGE
+            ? "scripts/sandbox-common-setup.sh"
+            : dockerImage === DEFAULT_SANDBOX_IMAGE
+              ? "scripts/sandbox-setup.sh"
+              : undefined,
+      }),
+    );
+  }
+
+  if (sandbox.browser?.enabled) {
+    const browserImage = resolveSandboxBrowserImage(cfg);
+    if (!(await dockerImageExists(browserImage))) {
+      issues.push(
+        buildSandboxImageIssue({
+          imageKind: "browser",
+          image: browserImage,
+          path: "agents.defaults.sandbox.browser.image",
+          buildScript:
+            browserImage === DEFAULT_SANDBOX_BROWSER_IMAGE
+              ? "scripts/sandbox-browser-setup.sh"
+              : undefined,
+        }),
+      );
+    }
+  }
+
+  return issues;
 }
 
 export async function maybeRepairSandboxImages(
@@ -252,11 +418,15 @@ export async function maybeRepairSandboxImages(
   );
 
   if (sandbox.browser?.enabled) {
+    const browserImage = resolveSandboxBrowserImage(cfg);
     await handleMissingSandboxImage(
       {
         kind: "browser",
-        image: resolveSandboxBrowserImage(cfg),
-        buildScript: "scripts/sandbox-browser-setup.sh",
+        image: browserImage,
+        buildScript:
+          browserImage === DEFAULT_SANDBOX_BROWSER_IMAGE
+            ? "scripts/sandbox-browser-setup.sh"
+            : undefined,
         updateConfig: (image) => {
           next = updateSandboxBrowserImage(next, image);
           changes.push(`Updated agents.defaults.sandbox.browser.image → ${image}`);
@@ -274,12 +444,94 @@ export async function maybeRepairSandboxImages(
   return next;
 }
 
+export async function repairSandboxImages(params: {
+  cfg: OpenClawConfig;
+  runtime: RuntimeEnv;
+  prompter: Pick<DoctorPrompter, "confirmRuntimeRepair" | "note">;
+  issues?: readonly SandboxImageIssue[];
+}): Promise<SandboxImageRepairResult> {
+  const sandbox = params.cfg.agents?.defaults?.sandbox;
+  const mode = sandbox?.mode ?? "off";
+  if (!sandbox || mode === "off") {
+    return { config: params.cfg, changes: [], warnings: [] };
+  }
+  const backend = resolveSandboxBackend(params.cfg);
+  if (backend !== "docker") {
+    if (!sandbox.browser?.enabled) {
+      return { config: params.cfg, changes: [], warnings: [] };
+    }
+    return {
+      config: params.cfg,
+      changes: [],
+      warnings: [
+        `Sandbox backend "${backend}" selected. Docker browser health checks are skipped; browser sandbox currently requires the docker backend.`,
+      ],
+    };
+  }
+
+  const dockerAvailable = await isDockerAvailable();
+  if (!dockerAvailable) {
+    return {
+      config: params.cfg,
+      changes: [],
+      warnings: [
+        [
+          `Sandbox mode is enabled (mode: "${mode}") but Docker is not available.`,
+          "Docker is required for sandbox mode to function.",
+          "Isolated sessions (cron jobs, sub-agents) will fail without Docker.",
+          "Install Docker and restart the gateway, or disable sandbox mode.",
+        ].join(" "),
+      ],
+    };
+  }
+
+  let next = params.cfg;
+  const changes: string[] = [];
+  const checked: string[] = [];
+  const warnings: string[] = [];
+  const issues = params.issues ?? (await detectSandboxImageIssues(params.cfg));
+
+  for (const issue of issues) {
+    if (issue.kind !== "missing-image") {
+      warnings.push(sandboxImageIssueWarning(issue));
+      continue;
+    }
+    await handleMissingSandboxImage(
+      {
+        kind: issue.imageKind,
+        image: issue.image,
+        buildScript: issue.buildScript,
+        updateConfig: (image) => {
+          if (issue.imageKind === "browser") {
+            next = updateSandboxBrowserImage(next, image);
+            changes.push(`Updated agents.defaults.sandbox.browser.image → ${image}`);
+            return;
+          }
+          next = updateSandboxDockerImage(next, image);
+          changes.push(`Updated agents.defaults.sandbox.docker.image → ${image}`);
+        },
+      },
+      params.runtime,
+      params.prompter,
+    );
+    checked.push(`Checked sandbox ${issue.imageKind} image ${issue.image}.`);
+  }
+
+  return {
+    config: next,
+    changes: [...changes, ...checked],
+    warnings,
+  };
+}
+
 function formatLegacyRegistryInspectionLine(file: LegacySandboxRegistryInspection): string {
   const status = file.valid ? `${file.entries} entr${file.entries === 1 ? "y" : "ies"}` : "invalid";
   return `- ${file.kind}: ${shortenHomePath(file.registryPath)} (${status})`;
 }
 
-function formatLegacyRegistryMigrationLine(result: LegacySandboxRegistryMigrationResult): string {
+export function formatLegacySandboxRegistryMigrationLine(
+  result: LegacySandboxRegistryMigrationResult,
+): string {
   const file = shortenHomePath(result.registryPath);
   if (result.status === "migrated") {
     return `- Migrated ${result.kind} registry from ${file} into ${result.entries} shard${result.entries === 1 ? "" : "s"}.`;
@@ -295,7 +547,7 @@ function formatLegacyRegistryMigrationLine(result: LegacySandboxRegistryMigratio
 }
 
 export async function maybeRepairSandboxRegistryFiles(prompter: DoctorPrompter): Promise<void> {
-  const legacyFiles = (await inspectLegacySandboxRegistryFiles()).filter((file) => file.exists);
+  const legacyFiles = await detectSandboxRegistryFileIssues();
   if (legacyFiles.length === 0) {
     return;
   }
@@ -314,23 +566,23 @@ export async function maybeRepairSandboxRegistryFiles(prompter: DoctorPrompter):
 
   const results = (await migrateLegacySandboxRegistryFiles())
     .filter((result) => result.status !== "missing")
-    .map(formatLegacyRegistryMigrationLine)
+    .map(formatLegacySandboxRegistryMigrationLine)
     .filter((line) => line.length > 0);
   if (results.length > 0) {
     note(results.join("\n"), "Doctor changes");
   }
 }
 
-export function noteSandboxScopeWarnings(cfg: OpenClawConfig) {
+export function collectSandboxScopeWarnings(cfg: OpenClawConfig): readonly SandboxScopeWarning[] {
   const globalSandbox = cfg.agents?.defaults?.sandbox;
   const agents = Array.isArray(cfg.agents?.list) ? cfg.agents.list : [];
-  const warnings: string[] = [];
+  const warnings: SandboxScopeWarning[] = [];
 
-  for (const agent of agents) {
+  agents.forEach((agent, index) => {
     const agentId = agent.id;
     const agentSandbox = agent.sandbox;
     if (!agentSandbox) {
-      continue;
+      return;
     }
 
     const scope = resolveSandboxScope({
@@ -338,7 +590,7 @@ export function noteSandboxScopeWarnings(cfg: OpenClawConfig) {
     });
 
     if (scope !== "shared") {
-      continue;
+      return;
     }
 
     const overrides: string[] = [];
@@ -353,18 +605,29 @@ export function noteSandboxScopeWarnings(cfg: OpenClawConfig) {
     }
 
     if (overrides.length === 0) {
-      continue;
+      return;
     }
 
-    warnings.push(
-      [
-        `- agents.list (id "${agentId}") sandbox ${overrides.join("/")} overrides ignored.`,
-        `  scope resolves to "shared".`,
-      ].join("\n"),
-    );
-  }
+    const agentLabel = agentId ? `id "${agentId}"` : `index ${index}`;
+    warnings.push({
+      agentId,
+      overrides,
+      path: agentId ? `agents.list.${agentId}.sandbox` : `agents.list.${index}.sandbox`,
+      message: `agents.list (${agentLabel}) sandbox ${overrides.join("/")} overrides ignored.`,
+      fixHint: 'scope resolves to "shared".',
+    });
+  });
+
+  return warnings;
+}
+
+export function noteSandboxScopeWarnings(cfg: OpenClawConfig) {
+  const warnings = collectSandboxScopeWarnings(cfg);
 
   if (warnings.length > 0) {
-    note(warnings.join("\n"), "Sandbox");
+    note(
+      warnings.map((warning) => `- ${warning.message}\n  ${warning.fixHint}`).join("\n"),
+      "Sandbox",
+    );
   }
 }
