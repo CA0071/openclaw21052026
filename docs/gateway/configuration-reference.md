@@ -1239,6 +1239,8 @@ Current builds no longer include the TCP bridge. Nodes connect over the Gateway 
   cron: {
     enabled: true,
     maxConcurrentRuns: 2, // cron dispatch + isolated cron agent-turn execution
+    isolatedAgentSetupWatchdog: "3m", // duration string or milliseconds
+    isolatedAgentPreExecutionWatchdog: "3m", // duration string or milliseconds
     webhook: "https://example.invalid/legacy", // deprecated fallback for stored notify:true jobs
     webhookToken: "replace-with-dedicated-token", // optional bearer token for outbound webhook auth
     sessionRetention: "24h", // duration string or false
@@ -1250,6 +1252,8 @@ Current builds no longer include the TCP bridge. Nodes connect over the Gateway 
 }
 ```
 
+- `isolatedAgentSetupWatchdog`: how long an isolated agent cron job may spend preparing before the runner starts. Default: `3m`.
+- `isolatedAgentPreExecutionWatchdog`: how long an isolated agent cron job may spend after runner start but before first execution progress. Default: `3m`; capped to half the job timeout.
 - `sessionRetention`: how long to keep completed isolated cron run sessions before pruning from `sessions.json`. Also controls cleanup of archived deleted cron transcripts. Default: `24h`; set `false` to disable.
 - `runLog.maxBytes`: max size per run log file (`cron/runs/<jobId>.jsonl`) before pruning. Default: `2_000_000` bytes.
 - `runLog.keepLines`: newest lines retained when run-log pruning is triggered. Default: `2000`.
