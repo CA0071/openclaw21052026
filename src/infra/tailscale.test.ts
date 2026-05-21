@@ -86,6 +86,99 @@ describe("tailscale helpers", () => {
     expect(host).toBe("noisy.tailnet.ts.net");
   });
 
+  it("retries tailscale status --json on transient failure", async () => {
+    vi.useFakeTimers();
+    const exec = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Command failed: tailscale status --json"))
+      .mockResolvedValue({
+        stdout: JSON.stringify({
+          Self: { DNSName: "host.tailnet.ts.net.", TailscaleIPs: ["100.1.1.1"] },
+        }),
+      });
+    const hostPromise = getTailnetHostname(exec);
+    await vi.advanceTimersByTimeAsync(500);
+    const host = await hostPromise;
+    expect(host).toBe("host.tailnet.ts.net");
+    expect(exec).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it("suppresses transient status failure logs when a retry succeeds", async () => {
+    vi.useFakeTimers();
+    try {
+      const loggedFailures: string[] = [];
+      const exec = vi.fn(
+        async (command: string, args: string[], options?: { suppressFailureLog?: boolean }) => {
+          if (exec.mock.calls.length === 1) {
+            if (!options?.suppressFailureLog) {
+              loggedFailures.push(`Command failed: ${command} ${args.join(" ")}`);
+            }
+            throw new Error("Command failed: tailscale status --json");
+          }
+          return {
+            stdout: JSON.stringify({
+              Self: { DNSName: "host.tailnet.ts.net.", TailscaleIPs: ["100.1.1.1"] },
+            }),
+          };
+        },
+      );
+
+      const hostPromise = getTailnetHostname(exec as never, "tailscale");
+      await vi.advanceTimersByTimeAsync(500);
+      const host = await hostPromise;
+
+      expect(host).toBe("host.tailnet.ts.net");
+      expect(loggedFailures).toEqual([]);
+      expect(exec.mock.calls.map((call) => call[2]?.suppressFailureLog)).toEqual([true, true]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("logs the final status failure after retries are exhausted", async () => {
+    vi.useFakeTimers();
+    try {
+      const loggedFailures: string[] = [];
+      const exec = vi.fn(
+        async (command: string, args: string[], options?: { suppressFailureLog?: boolean }) => {
+          if (!options?.suppressFailureLog) {
+            loggedFailures.push(`Command failed: ${command} ${args.join(" ")}`);
+          }
+          throw new Error("Command failed: tailscale status --json");
+        },
+      );
+
+      const hostPromise = getTailnetHostname(exec as never, "tailscale");
+      const expectation = expect(hostPromise).rejects.toThrow(
+        "Command failed: tailscale status --json",
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expectation;
+
+      expect(loggedFailures).toEqual(["Command failed: tailscale status --json"]);
+      expect(exec.mock.calls.map((call) => call[2]?.suppressFailureLog)).toEqual([
+        true,
+        true,
+        undefined,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retry status --json when the tailscale binary is missing", async () => {
+    vi.useFakeTimers();
+    const enoent = Object.assign(new Error("spawn tailscale ENOENT"), { code: "ENOENT" });
+    const exec = vi.fn().mockRejectedValue(enoent);
+    const hostPromise = getTailnetHostname(exec, "tailscale");
+    const expectation = expect(hostPromise).rejects.toThrow("spawn tailscale ENOENT");
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expectation;
+    expect(exec).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
   it("allows the test binary override in explicit test environments", () => {
     process.env.OPENCLAW_TEST_TAILSCALE_BINARY = "/tmp/test-tailscale";
     process.env.NODE_ENV = "test";
