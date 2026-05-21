@@ -228,6 +228,12 @@ function isMessageToolOnlyGuardDeliverablePayload(payload: ReplyPayload): boolea
   return metadata?.beforeAgentRunBlocked !== true;
 }
 
+function hasMessageToolOnlySourceDeliveryPayload(payloads: ReplyPayload[]): boolean {
+  return payloads.some(
+    (payload) => getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true,
+  );
+}
+
 function markMessageToolOnlyGuardPayloadsForSourceDelivery(
   payloads: ReplyPayload[],
 ): ReplyPayload[] {
@@ -243,6 +249,20 @@ function markMessageToolOnlyGuardPayloadsForSourceDelivery(
     }
     return payload;
   });
+}
+
+function ensureDiscordMessageToolOnlyGuardPayloadForSourceDelivery(params: {
+  payloads: ReplyPayload[];
+  followupRun: FollowupRun;
+}): ReplyPayload[] {
+  const markedPayloads = markMessageToolOnlyGuardPayloadsForSourceDelivery(params.payloads);
+  if (hasMessageToolOnlySourceDeliveryPayload(markedPayloads)) {
+    return markedPayloads;
+  }
+  if (params.followupRun.run.sourceReplyDeliveryMode !== "message_tool_only") {
+    return markedPayloads;
+  }
+  return [...markedPayloads, buildDiscordMessageToolOnlyDeliveryGuardPayload()];
 }
 
 function hasNonEmptyStringArray(value: unknown): boolean {
@@ -2283,9 +2303,12 @@ export async function runReplyAgent(params: {
     }
     if (shouldApplyDiscordMessageToolOnlyDeliveryGuard) {
       logVerbose(
-        "discord message_tool_only delivery guard: marking first substantive final payload for source delivery",
+        "discord message_tool_only delivery guard: ensuring final payload source delivery evidence",
       );
-      finalPayloads = markMessageToolOnlyGuardPayloadsForSourceDelivery(finalPayloads);
+      finalPayloads = ensureDiscordMessageToolOnlyGuardPayloadForSourceDelivery({
+        payloads: finalPayloads,
+        followupRun,
+      });
     }
     if (isHookBlockedRun) {
       finalPayloads = markBeforeAgentRunBlockedPayloads(finalPayloads);
