@@ -22,6 +22,7 @@ export type RenderOptions = {
 
 const STYLE_ORDER: MarkdownStyle[] = [
   "blockquote",
+  "expandable_blockquote",
   "code_block",
   "code",
   "bold",
