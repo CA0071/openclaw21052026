@@ -52,6 +52,8 @@ describe("run-oxlint", () => {
     const shardedLintRunner = readFileSync("scripts/run-oxlint-shards.mjs", "utf8");
 
     expect(shardedLintRunner).toContain("OPENCLAW_OXLINT_SHARDS_SERIAL");
+    expect(shardedLintRunner).toContain("OPENCLAW_OXLINT_SHARDS_PARALLEL");
+    expect(shardedLintRunner).toContain('env.OPENCLAW_LOCAL_CHECK === "1"');
     expect(shardedLintRunner).toContain("runShardsSerial");
   });
 

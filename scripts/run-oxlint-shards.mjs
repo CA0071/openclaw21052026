@@ -60,7 +60,10 @@ try {
   if ((prepareResult.status ?? 1) !== 0) {
     process.exitCode = prepareResult.status ?? 1;
   } else {
-    const runSerial = env.OPENCLAW_OXLINT_SHARDS_SERIAL === "1";
+    const runSerial =
+      env.OPENCLAW_OXLINT_SHARDS_PARALLEL === "1"
+        ? false
+        : env.OPENCLAW_OXLINT_SHARDS_SERIAL === "1" || env.OPENCLAW_LOCAL_CHECK === "1";
     const results = runSerial
       ? await runShardsSerial(shards)
       : await Promise.all(shards.map((shard) => runShard(shard)));
