@@ -7,6 +7,8 @@ import {
   type LegacyClawdBrowserProfileResidue,
 } from "../commands/doctor-browser.js";
 import { hasConfiguredCommandOwners } from "../commands/doctor-command-owner.js";
+import type { DoctorPrompter } from "../commands/doctor-prompter.js";
+import type { SandboxImageIssue } from "../commands/doctor-sandbox.js";
 import {
   collectUnavailableAgentSkills,
   disableUnavailableSkillsInConfig,
@@ -16,7 +18,7 @@ import { resolveSecretInputRef } from "../config/types.secrets.js";
 import { hasAmbiguousGatewayAuthModeConfig } from "../gateway/auth-mode-policy.js";
 import { resolveGatewayAuth } from "../gateway/auth.js";
 import { registerHealthCheck } from "./health-check-registry.js";
-import type { HealthCheck, HealthFinding } from "./health-checks.js";
+import type { HealthCheck, HealthFinding, HealthRepairContext } from "./health-checks.js";
 
 const BROWSER_CLAWD_PROFILE_RESIDUE_CHECK_ID = "core/doctor/browser-clawd-profile-residue";
 const FINAL_CONFIG_VALIDATION_CHECK_ID = "core/doctor/final-config-validation";
@@ -224,6 +226,643 @@ const legacyStateCheck: HealthCheck = {
   },
 };
 
+const legacyPluginManifestsCheck: HealthCheck = {
+  id: "core/doctor/legacy-plugin-manifests",
+  kind: "core",
+  description: "Legacy top-level plugin manifest capability keys are moved under contracts.",
+  source: "doctor",
+  async detect(ctx, scope) {
+    const { collectLegacyPluginManifestContractMigrations } =
+      await import("../commands/doctor-plugin-manifests.js");
+    const migrations = collectLegacyPluginManifestContractMigrations({
+      config: ctx.cfg,
+      ...(ctx.env ? { env: ctx.env } : {}),
+      ...(ctx.cfg.plugins?.load?.paths ? { manifestRoots: ctx.cfg.plugins.load.paths } : {}),
+      ...(ctx.cwd ? { workspaceDir: ctx.cwd } : {}),
+    });
+    const scopedPaths = new Set(scope?.paths ?? []);
+    return migrations
+      .filter((migration) => scopedPaths.size === 0 || scopedPaths.has(migration.manifestPath))
+      .map(
+        (migration): HealthFinding => ({
+          checkId: "core/doctor/legacy-plugin-manifests",
+          severity: "warning",
+          message: `Plugin manifest ${migration.pluginId} uses legacy top-level capability keys.`,
+          path: migration.manifestPath,
+          fixHint: "Run `openclaw doctor --fix` to move legacy manifest keys under contracts.",
+        }),
+      );
+  },
+  async repair(ctx, findings) {
+    const { collectLegacyPluginManifestContractMigrations, repairLegacyPluginManifestContracts } =
+      await import("../commands/doctor-plugin-manifests.js");
+    const findingPaths = new Set(
+      findings.map((finding) => finding.path).filter((path): path is string => Boolean(path)),
+    );
+    const migrations = collectLegacyPluginManifestContractMigrations({
+      config: ctx.cfg,
+      ...(ctx.env ? { env: ctx.env } : {}),
+      ...(ctx.cfg.plugins?.load?.paths ? { manifestRoots: ctx.cfg.plugins.load.paths } : {}),
+      ...(ctx.cwd ? { workspaceDir: ctx.cwd } : {}),
+    }).filter((migration) => findingPaths.size === 0 || findingPaths.has(migration.manifestPath));
+    const repaired = await repairLegacyPluginManifestContracts({
+      config: ctx.cfg,
+      runtime: ctx.runtime,
+      migrations,
+      ...(ctx.env ? { env: ctx.env } : {}),
+      ...(ctx.cwd ? { workspaceDir: ctx.cwd } : {}),
+      ...(ctx.dryRun !== undefined ? { dryRun: ctx.dryRun } : {}),
+      ...(ctx.diff !== undefined ? { diff: ctx.diff } : {}),
+    });
+    return repaired;
+  },
+};
+
+function configuredPluginInstallEffects(params: {
+  pluginIds: readonly string[];
+  channelIds: readonly string[];
+  dryRun: boolean;
+}) {
+  const actionPrefix = params.dryRun ? "would-" : "";
+  return [
+    ...params.pluginIds.map((pluginId) => ({
+      kind: "package" as const,
+      action: `${actionPrefix}install-configured-plugin`,
+      target: pluginId,
+      dryRunSafe: false,
+    })),
+    ...params.channelIds.map((channelId) => ({
+      kind: "package" as const,
+      action: `${actionPrefix}install-configured-channel-plugin`,
+      target: channelId,
+      dryRunSafe: false,
+    })),
+  ];
+}
+
+function configuredPluginInstallDryRunChanges(params: {
+  pluginIds: readonly string[];
+  channelIds: readonly string[];
+  shouldTouchConfig: boolean;
+}): string[] {
+  const changes: string[] = [];
+  if (params.pluginIds.length > 0) {
+    changes.push(`Would repair configured plugin install(s): ${params.pluginIds.join(", ")}.`);
+  }
+  if (params.channelIds.length > 0) {
+    changes.push(
+      `Would repair configured channel plugin install(s): ${params.channelIds.join(", ")}.`,
+    );
+  }
+  if (params.shouldTouchConfig) {
+    changes.push("Would mark configured plugin install release repair complete.");
+  }
+  return changes;
+}
+
+const configuredPluginInstallsCheck: HealthCheck = {
+  id: "core/doctor/configured-plugin-installs",
+  kind: "core",
+  description: "Configured official plugins and channels have install records after migration.",
+  source: "doctor",
+  async detect(ctx, scope) {
+    if (ctx.mode === "fix" && scope?.findings === undefined) {
+      return [
+        {
+          checkId: "core/doctor/configured-plugin-installs",
+          severity: "info",
+          message: "Configured plugin install repair should run at this doctor position.",
+          path: "plugins",
+        },
+      ];
+    }
+    const { collectReleaseConfiguredPluginIds, shouldRunConfiguredPluginInstallReleaseStep } =
+      await import("../commands/doctor/shared/release-configured-plugin-installs.js");
+    const configured = collectReleaseConfiguredPluginIds({
+      cfg: ctx.cfg,
+      env: ctx.env ?? process.env,
+    });
+    const touchedVersion =
+      scope?.findings === undefined
+        ? (ctx.doctor?.sourceLastTouchedVersion ?? ctx.cfg.meta?.lastTouchedVersion ?? null)
+        : (ctx.cfg.meta?.lastTouchedVersion ?? null);
+    const shouldRunReleaseStep = shouldRunConfiguredPluginInstallReleaseStep({
+      touchedVersion,
+    });
+    if (!shouldRunReleaseStep) {
+      return [];
+    }
+    const paths = [
+      configured.pluginIds.length > 0 ? `plugins:${configured.pluginIds.join(",")}` : undefined,
+      configured.channelIds.length > 0 ? `channels:${configured.channelIds.join(",")}` : undefined,
+      shouldRunReleaseStep ? "meta.lastTouchedVersion" : undefined,
+    ].filter((entry): entry is string => entry !== undefined);
+    return [
+      {
+        checkId: "core/doctor/configured-plugin-installs",
+        severity: "warning",
+        message: "Configured plugin install repair should run for this config.",
+        path: paths.join(" "),
+        fixHint: "Run `openclaw doctor --fix` to install missing configured plugins.",
+      },
+    ];
+  },
+  async repair(ctx) {
+    const {
+      collectReleaseConfiguredPluginIds,
+      maybeRunConfiguredPluginInstallReleaseStep,
+      shouldRunConfiguredPluginInstallReleaseStep,
+    } = await import("../commands/doctor/shared/release-configured-plugin-installs.js");
+    const { isLegacyParentWritableUpdateDoctorPass, shouldDeferConfiguredPluginInstallRepair } =
+      await import("../commands/doctor/shared/update-phase.js");
+    const { VERSION } = await import("../version.js");
+    const env = ctx.env ?? process.env;
+    const touchedVersion =
+      ctx.doctor?.sourceLastTouchedVersion ?? ctx.cfg.meta?.lastTouchedVersion ?? null;
+    const configured = collectReleaseConfiguredPluginIds({ cfg: ctx.cfg, env });
+    const shouldRunReleaseStep = shouldRunConfiguredPluginInstallReleaseStep({ touchedVersion });
+    const effects = configuredPluginInstallEffects({
+      pluginIds: configured.pluginIds,
+      channelIds: configured.channelIds,
+      dryRun: ctx.dryRun === true,
+    });
+    const shouldTouchConfig =
+      shouldRunReleaseStep && !shouldDeferConfiguredPluginInstallRepair(env);
+    if (ctx.dryRun === true) {
+      return {
+        changes: configuredPluginInstallDryRunChanges({
+          pluginIds: configured.pluginIds,
+          channelIds: configured.channelIds,
+          shouldTouchConfig,
+        }),
+        effects: [
+          ...effects,
+          ...(shouldTouchConfig
+            ? [
+                {
+                  kind: "config" as const,
+                  action: "would-stamp-configured-plugin-install-release",
+                  target: "meta.lastTouchedVersion",
+                  dryRunSafe: true,
+                },
+              ]
+            : []),
+        ],
+        diffs:
+          shouldTouchConfig && ctx.diff === true
+            ? [
+                {
+                  kind: "config" as const,
+                  path: "meta",
+                  before: JSON.stringify(ctx.cfg.meta ?? null, null, 2),
+                  after: JSON.stringify(
+                    {
+                      ...ctx.cfg.meta,
+                      lastTouchedVersion: VERSION,
+                      lastTouchedAt: "<doctor-run timestamp>",
+                    },
+                    null,
+                    2,
+                  ),
+                },
+              ]
+            : [],
+      };
+    }
+    const result = await maybeRunConfiguredPluginInstallReleaseStep({
+      cfg: ctx.cfg,
+      env,
+      touchedVersion,
+    });
+    if (!result.touchedConfig) {
+      return {
+        changes: result.changes,
+        warnings: result.warnings,
+        effects: result.changes.length > 0 ? effects : [],
+      };
+    }
+    const lastTouchedVersion = isLegacyParentWritableUpdateDoctorPass(env)
+      ? ctx.doctor?.sourceLastTouchedVersion?.trim() || ctx.cfg.meta?.lastTouchedVersion || VERSION
+      : VERSION;
+    const nextConfig = {
+      ...ctx.cfg,
+      meta: {
+        ...ctx.cfg.meta,
+        lastTouchedVersion,
+        lastTouchedAt: new Date().toISOString(),
+      },
+    };
+    return {
+      config: nextConfig,
+      changes: result.changes,
+      warnings: result.warnings,
+      effects: [
+        ...effects,
+        {
+          kind: "config" as const,
+          action: "stamp-configured-plugin-install-release",
+          target: "meta.lastTouchedVersion",
+          dryRunSafe: true,
+        },
+      ],
+      diffs:
+        ctx.diff === true
+          ? [
+              {
+                kind: "config" as const,
+                path: "meta",
+                before: JSON.stringify(ctx.cfg.meta ?? null, null, 2),
+                after: JSON.stringify(nextConfig.meta, null, 2),
+              },
+            ]
+          : [],
+    };
+  },
+};
+
+function pluginRegistryIssueFindingMessage(kind: string): string {
+  switch (kind) {
+    case "migration":
+      return "Persisted plugin registry is missing or stale.";
+    case "disabled":
+      return "Plugin registry repair is disabled by environment.";
+    case "stale-managed-npm-bundled-plugin":
+      return "Managed npm plugin package shadows a bundled plugin.";
+    case "managed-npm-peer-link":
+      return "Managed npm plugin package has a broken OpenClaw host peer link.";
+    default:
+      return "Plugin registry repair should run.";
+  }
+}
+
+function pluginRegistryIssuePath(issue: {
+  kind: string;
+  filePath?: string;
+  packageDir?: string;
+  packageName?: string;
+}): string {
+  return issue.filePath ?? issue.packageDir ?? issue.packageName ?? "plugin-registry";
+}
+
+function pluginRegistryRepairEffects(
+  issues: readonly {
+    kind: string;
+    filePath?: string;
+    packageDir?: string;
+    packageName?: string;
+    pluginId?: string;
+  }[],
+  dryRun: boolean,
+) {
+  const actionPrefix = dryRun ? "would-" : "";
+  return issues
+    .filter((issue) => issue.kind !== "disabled")
+    .map((issue) => {
+      if (issue.kind === "stale-managed-npm-bundled-plugin") {
+        return {
+          kind: "package" as const,
+          action: `${actionPrefix}remove-stale-managed-npm-plugin`,
+          target: issue.packageName ?? issue.pluginId ?? "managed npm plugin",
+          dryRunSafe: false,
+        };
+      }
+      if (issue.kind === "managed-npm-peer-link") {
+        return {
+          kind: "package" as const,
+          action: `${actionPrefix}repair-openclaw-peer-link`,
+          target: issue.packageName ?? "managed npm plugin",
+          dryRunSafe: false,
+        };
+      }
+      return {
+        kind: "state" as const,
+        action: `${actionPrefix}refresh-plugin-registry`,
+        target: issue.filePath ?? "installed plugin registry",
+        dryRunSafe: true,
+      };
+    });
+}
+
+function pluginRegistryDryRunChanges(
+  issues: readonly {
+    kind: string;
+    filePath?: string;
+    packageName?: string;
+    pluginId?: string;
+  }[],
+): string[] {
+  return issues.map((issue) => {
+    if (issue.kind === "stale-managed-npm-bundled-plugin") {
+      return `Would remove stale managed npm plugin package ${issue.packageName ?? issue.pluginId}.`;
+    }
+    if (issue.kind === "managed-npm-peer-link") {
+      return `Would repair OpenClaw host peer link for managed npm plugin ${issue.packageName}.`;
+    }
+    if (issue.kind === "disabled") {
+      return "Would skip plugin registry repair because it is disabled by environment.";
+    }
+    return `Would rebuild plugin registry${issue.filePath ? ` at ${issue.filePath}` : ""}.`;
+  });
+}
+
+const pluginRegistryCheck: HealthCheck = {
+  id: "core/doctor/plugin-registry",
+  kind: "core",
+  description:
+    "Persisted plugin registry state is current and managed plugin packages are healthy.",
+  source: "doctor",
+  async detect(ctx, scope) {
+    if (ctx.mode === "fix" && scope?.findings === undefined) {
+      return [
+        {
+          checkId: "core/doctor/plugin-registry",
+          severity: "info",
+          message: "Plugin registry repair should run at this doctor position.",
+          path: "plugin-registry",
+        },
+      ];
+    }
+    const { detectPluginRegistryStateIssues } =
+      await import("../commands/doctor-plugin-registry.js");
+    const issues = await detectPluginRegistryStateIssues({
+      config: ctx.cfg,
+      env: ctx.env ?? process.env,
+      prompter: { shouldRepair: false },
+    });
+    return issues.map(
+      (issue): HealthFinding => ({
+        checkId: "core/doctor/plugin-registry",
+        severity: issue.kind === "disabled" ? "info" : "warning",
+        message: pluginRegistryIssueFindingMessage(issue.kind),
+        path: pluginRegistryIssuePath(issue),
+        fixHint:
+          issue.kind === "disabled"
+            ? "Unset the plugin registry migration disable environment variable to allow repair."
+            : "Run `openclaw doctor --fix` to repair plugin registry state.",
+      }),
+    );
+  },
+  async repair(ctx) {
+    const { detectPluginRegistryStateIssues, repairPluginRegistryState } =
+      await import("../commands/doctor-plugin-registry.js");
+    const params = {
+      config: ctx.cfg,
+      env: ctx.env ?? process.env,
+      prompter: { shouldRepair: ctx.dryRun !== true },
+    };
+    const issues = await detectPluginRegistryStateIssues(params);
+    if (ctx.dryRun === true) {
+      return {
+        changes: pluginRegistryDryRunChanges(issues),
+        effects: pluginRegistryRepairEffects(issues, true),
+      };
+    }
+    const result = await repairPluginRegistryState(params);
+    return {
+      config: result.config,
+      changes: result.changes,
+      warnings: result.warnings,
+      effects: pluginRegistryRepairEffects(issues, false),
+    };
+  },
+};
+
+function sandboxRegistryDryRunChanges(
+  issues: readonly {
+    kind: string;
+    registryPath: string;
+    valid: boolean;
+    entries: number;
+  }[],
+): string[] {
+  return issues.map((issue) => {
+    if (!issue.valid) {
+      return `Would quarantine invalid legacy sandbox ${issue.kind} registry ${issue.registryPath}.`;
+    }
+    if (issue.entries === 0) {
+      return `Would remove empty legacy sandbox ${issue.kind} registry ${issue.registryPath}.`;
+    }
+    return `Would migrate legacy sandbox ${issue.kind} registry ${issue.registryPath} into sharded registry files.`;
+  });
+}
+
+function sandboxRegistryEffects(
+  issues: readonly {
+    kind: string;
+    registryPath: string;
+    shardedDir: string;
+    valid: boolean;
+    entries: number;
+  }[],
+  dryRun: boolean,
+) {
+  const actionPrefix = dryRun ? "would-" : "";
+  return issues.map((issue) => ({
+    kind: "state" as const,
+    action: `${actionPrefix}${
+      !issue.valid
+        ? "quarantine-legacy-sandbox-registry"
+        : issue.entries === 0
+          ? "remove-empty-legacy-sandbox-registry"
+          : "migrate-legacy-sandbox-registry"
+    }`,
+    target: issue.registryPath,
+    dryRunSafe: true,
+  }));
+}
+
+const sandboxRegistryFilesCheck: HealthCheck = {
+  id: "core/doctor/sandbox/registry-files",
+  kind: "core",
+  description: "Legacy monolithic sandbox registry files have been migrated to shards.",
+  source: "doctor",
+  async detect() {
+    const { detectSandboxRegistryFileIssues } = await import("../commands/doctor-sandbox.js");
+    const issues = await detectSandboxRegistryFileIssues();
+    return issues.map(
+      (issue): HealthFinding => ({
+        checkId: "core/doctor/sandbox/registry-files",
+        severity: "warning",
+        message: `Legacy sandbox ${issue.kind} registry file detected.`,
+        path: issue.registryPath,
+        fixHint: "Run `openclaw doctor --fix` to migrate it to sharded registry files.",
+      }),
+    );
+  },
+  async repair(ctx) {
+    const { detectSandboxRegistryFileIssues, formatLegacySandboxRegistryMigrationLine } =
+      await import("../commands/doctor-sandbox.js");
+    const { migrateLegacySandboxRegistryFiles } = await import("../agents/sandbox/registry.js");
+    const issues = await detectSandboxRegistryFileIssues();
+    if (ctx.dryRun === true) {
+      return {
+        changes: sandboxRegistryDryRunChanges(issues),
+        effects: sandboxRegistryEffects(issues, true),
+      };
+    }
+    const changes = (await migrateLegacySandboxRegistryFiles())
+      .filter((result) => result.status !== "missing")
+      .map(formatLegacySandboxRegistryMigrationLine)
+      .filter((line) => line.length > 0);
+    return {
+      changes,
+      effects: sandboxRegistryEffects(issues, false),
+    };
+  },
+};
+
+function sandboxImageIssueEffect(
+  issue: {
+    kind: string;
+    imageKind?: "base" | "browser";
+    image?: string;
+    path: string;
+    buildScript?: string;
+  },
+  dryRun: boolean,
+) {
+  const actionPrefix = dryRun ? "would-" : "";
+  if (issue.kind === "missing-image" && issue.buildScript) {
+    return {
+      kind: "process" as const,
+      action: `${actionPrefix}build-sandbox-${issue.imageKind}-image`,
+      target: issue.image,
+      dryRunSafe: false,
+    };
+  }
+  return {
+    kind: "other" as const,
+    action: `${actionPrefix}inspect-sandbox-images`,
+    target: issue.path,
+    dryRunSafe: true,
+  };
+}
+
+function sandboxImageDryRunChange(issue: {
+  kind: string;
+  imageKind?: "base" | "browser";
+  image?: string;
+  buildScript?: string;
+  message: string;
+}): string {
+  if (issue.kind === "missing-image" && issue.buildScript) {
+    return `Would build or pull missing sandbox ${issue.imageKind} image ${issue.image} with ${issue.buildScript}.`;
+  }
+  return `Would leave sandbox image issue for operator action: ${issue.message}`;
+}
+
+function sandboxImageOperatorWarning(issue: { message: string; fixHint?: string }): string {
+  return issue.fixHint ? `${issue.message} ${issue.fixHint}` : issue.message;
+}
+
+type RepairableSandboxImageIssue = Extract<SandboxImageIssue, { kind: "missing-image" }> & {
+  buildScript: string;
+};
+
+function isRepairableSandboxImageIssue(
+  issue: SandboxImageIssue,
+): issue is RepairableSandboxImageIssue {
+  return issue.kind === "missing-image" && typeof issue.buildScript === "string";
+}
+
+const sandboxImagesCheck: HealthCheck = {
+  id: "core/doctor/sandbox/images",
+  kind: "core",
+  description: "Sandbox Docker daemon and configured sandbox images are ready.",
+  source: "doctor",
+  async detect(ctx) {
+    const { detectSandboxImageIssues } = await import("../commands/doctor-sandbox.js");
+    const issues = await detectSandboxImageIssues(ctx.cfg);
+    return issues.map(
+      (issue): HealthFinding => ({
+        checkId: "core/doctor/sandbox/images",
+        severity: "warning",
+        message: issue.message,
+        path: issue.path,
+        fixHint: issue.fixHint,
+      }),
+    );
+  },
+  async repair(ctx) {
+    const { detectSandboxImageIssues, repairSandboxImages } =
+      await import("../commands/doctor-sandbox.js");
+    const issues = await detectSandboxImageIssues(ctx.cfg);
+    const effects = issues.map((issue) => sandboxImageIssueEffect(issue, ctx.dryRun === true));
+    if (ctx.dryRun === true) {
+      return {
+        changes: issues.map(sandboxImageDryRunChange),
+        effects,
+      };
+    }
+    const repairableIssues: RepairableSandboxImageIssue[] = issues.filter(
+      isRepairableSandboxImageIssue,
+    );
+    const nonRepairableWarnings = issues
+      .filter((issue) => issue.kind !== "missing-image" || !issue.buildScript)
+      .map(sandboxImageOperatorWarning);
+    if (repairableIssues.length === 0) {
+      return {
+        status: "skipped",
+        reason: "sandbox image issue needs operator action",
+        changes: [],
+        warnings: nonRepairableWarnings,
+        effects,
+      };
+    }
+    const prompter: DoctorPrompter = {
+      confirm: async (params) => ctx.doctor?.confirm?.(params) ?? true,
+      confirmAutoFix: async (params) => ctx.doctor?.confirm?.(params) ?? true,
+      confirmAggressiveAutoFix: async (params) => ctx.doctor?.confirm?.(params) ?? true,
+      confirmRuntimeRepair: async (params) =>
+        ctx.doctor?.confirmRuntimeRepair?.(params) ?? ctx.doctor?.confirm?.(params) ?? true,
+      select: async (_params, fallback) => fallback,
+      note: async (message, title) => {
+        await ctx.doctor?.note?.(message, title);
+      },
+      shouldRepair: true,
+      shouldForce: false,
+      repairMode: {
+        shouldRepair: true,
+        shouldForce: false,
+        nonInteractive: ctx.doctor?.options?.nonInteractive === true,
+        canPrompt: ctx.doctor?.options?.nonInteractive !== true,
+        updateInProgress: false,
+      },
+    };
+    const repaired = await repairSandboxImages({
+      cfg: ctx.cfg,
+      runtime: ctx.runtime,
+      prompter,
+      issues: repairableIssues,
+    });
+    return {
+      config: repaired.config,
+      changes: repaired.changes,
+      warnings: [...nonRepairableWarnings, ...repaired.warnings],
+      effects,
+    };
+  },
+};
+
+const sandboxScopeCheck: HealthCheck = {
+  id: "core/doctor/sandbox-scope",
+  kind: "core",
+  description: "Per-agent sandbox overrides are not hidden by shared sandbox scope.",
+  source: "doctor",
+  async detect(ctx) {
+    const { collectSandboxScopeWarnings } = await import("../commands/doctor-sandbox.js");
+    return collectSandboxScopeWarnings(ctx.cfg).map(
+      (warning): HealthFinding => ({
+        checkId: "core/doctor/sandbox-scope",
+        severity: "warning",
+        message: warning.message,
+        path: warning.path,
+        fixHint: warning.fixHint,
+      }),
+    );
+  },
+};
+
 const bootstrapSizeCheck: HealthCheck = {
   id: "core/doctor/bootstrap-size",
   kind: "core",
@@ -303,85 +942,20 @@ function noteTextToFinding(params: {
   };
 }
 
-function inferCapturedNoteSeverity(text: string): HealthFinding["severity"] {
-  if (text.includes("CRITICAL")) {
-    return "error";
-  }
-  if (
-    text.includes("- Fix:") ||
-    text.includes("unavailable") ||
-    text.includes("not found") ||
-    text.includes("missing") ||
-    text.includes("not readable") ||
-    text.includes("not writable") ||
-    text.includes("readonly")
-  ) {
-    return "warning";
-  }
-  return "info";
-}
-
-function createNoteCollector(checkId: string): {
-  readonly findings: readonly HealthFinding[];
-  readonly noteFn: (message: unknown) => void;
-} {
-  const findings: HealthFinding[] = [];
-  const noteFn = (message: unknown): void => {
-    const text = noteMessageToText(message);
-    if (!text.trim()) {
-      return;
-    }
-    const severity = inferCapturedNoteSeverity(text);
-    if (severity === "info") {
-      return;
-    }
-    findings.push(
-      noteTextToFinding({
-        checkId,
-        severity,
-        text,
-      }),
-    );
-  };
-  return {
-    findings,
-    noteFn,
-  };
-}
-
-function noteMessageToText(message: unknown): string {
-  if (message instanceof Error) {
-    return message.message;
-  }
-  if (message == null) {
-    return "";
-  }
-  if (typeof message === "string") {
-    return message;
-  }
-  if (typeof message === "number" || typeof message === "boolean" || typeof message === "bigint") {
-    return String(message);
-  }
-  try {
-    return JSON.stringify(message) ?? "";
-  } catch {
-    return "";
-  }
-}
-
 const claudeCliCheck: HealthCheck = {
   id: "core/doctor/claude-cli",
   kind: "core",
-  description: "Claude CLI readiness is captured as structured findings.",
+  description: "Claude CLI readiness is reported through doctor presentation notes.",
   source: "doctor",
   async detect(ctx) {
     const { noteClaudeCliHealth } = await import("../commands/doctor-claude-cli.js");
-    const collector = createNoteCollector("core/doctor/claude-cli");
     noteClaudeCliHealth(ctx.cfg, {
-      noteFn: collector.noteFn,
+      noteFn: (message, title) => {
+        void ctx.doctor?.note?.(message, title);
+      },
       ...(ctx.cwd ? { workspaceDir: ctx.cwd } : {}),
     });
-    return collector.findings;
+    return [];
   },
 };
 
@@ -473,16 +1047,272 @@ const gatewayPlatformNotesCheck: HealthCheck = {
   },
 };
 
+function makeHealthRepairPrompter(ctx: {
+  readonly doctor?: HealthRepairContext["doctor"];
+}): DoctorPrompter {
+  const repairMode = ctx.doctor?.repairMode ?? {
+    shouldRepair: true,
+    shouldForce: ctx.doctor?.shouldForce === true,
+    nonInteractive: ctx.doctor?.options?.nonInteractive === true,
+    canPrompt: ctx.doctor?.options?.nonInteractive !== true,
+    updateInProgress: false,
+  };
+  const confirm = ctx.doctor?.confirm ?? (async () => false);
+  const confirmAutoFix = ctx.doctor?.confirmAutoFix ?? confirm;
+  const confirmAggressiveAutoFix = ctx.doctor?.confirmAggressiveAutoFix ?? confirm;
+  const confirmRuntimeRepair = ctx.doctor?.confirmRuntimeRepair ?? (async () => false);
+  return {
+    confirm,
+    confirmAutoFix,
+    confirmAggressiveAutoFix,
+    confirmRuntimeRepair,
+    select: async (_params, fallback) => fallback,
+    note: async (message, title) => {
+      await ctx.doctor?.note?.(message, title);
+    },
+    shouldRepair: repairMode.shouldRepair,
+    shouldForce: repairMode.shouldForce,
+    repairMode,
+  };
+}
+
+const gatewayExtraServicesCheck: HealthCheck = {
+  id: "core/doctor/gateway-services/extra",
+  kind: "core",
+  description: "Extra gateway-like services are detected as structured findings.",
+  source: "doctor",
+  async detect(ctx) {
+    const { detectExtraGatewayServices, formatExtraGatewayServiceFinding } =
+      await import("../commands/doctor-gateway-services.js");
+    const detected = await detectExtraGatewayServices(ctx.doctor?.options ?? {});
+    return detected.services.map((svc) => ({
+      checkId: "core/doctor/gateway-services/extra",
+      severity: svc.legacy === true ? "warning" : "info",
+      message: formatExtraGatewayServiceFinding(svc),
+      path: svc.label,
+      fixHint:
+        svc.legacy === true
+          ? "Run `openclaw doctor --fix` to remove legacy gateway services when service repair policy permits it."
+          : "Run one gateway per machine for most setups, or isolate ports and config/state for intentional multi-gateway setups.",
+    }));
+  },
+  async repair(ctx) {
+    const { classifyLegacyServices, detectExtraGatewayServices, repairExtraGatewayServices } =
+      await import("../commands/doctor-gateway-services.js");
+    const {
+      EXTERNAL_SERVICE_REPAIR_NOTE,
+      isServiceRepairExternallyManaged,
+      resolveServiceRepairPolicy,
+    } = await import("../commands/doctor-service-repair-policy.js");
+    const detected = await detectExtraGatewayServices(ctx.doctor?.options ?? {});
+    if (detected.legacyServices.length === 0) {
+      return {
+        status: "skipped",
+        reason: "no legacy gateway services are repairable",
+        changes: [],
+        warnings: detected.services.map(
+          (svc) => `Extra gateway-like service remains: ${svc.label}`,
+        ),
+      };
+    }
+    const serviceRepairPolicy = resolveServiceRepairPolicy();
+    if (isServiceRepairExternallyManaged(serviceRepairPolicy)) {
+      return {
+        status: "skipped",
+        reason: "gateway service repair is externally managed",
+        changes: [],
+        warnings: [EXTERNAL_SERVICE_REPAIR_NOTE],
+      };
+    }
+    const { darwinUserServices, failed, linuxUserServices } = classifyLegacyServices(
+      detected.legacyServices,
+    );
+    const repairableServices = [...darwinUserServices, ...linuxUserServices];
+    if (ctx.dryRun === true) {
+      if (repairableServices.length === 0) {
+        return {
+          status: "skipped",
+          reason: "no legacy gateway services are repairable",
+          changes: [],
+          warnings: failed.map((line) => `Would skip legacy gateway service cleanup: ${line}.`),
+        };
+      }
+      return {
+        changes: repairableServices.map(
+          (svc) => `Would remove legacy gateway service ${svc.label}.`,
+        ),
+        warnings: failed.map((line) => `Would skip legacy gateway service cleanup: ${line}.`),
+        effects: repairableServices.map((svc) => ({
+          kind: "service",
+          action: "would-remove-legacy-gateway-service",
+          target: svc.label,
+          dryRunSafe: false,
+        })),
+      };
+    }
+    const repaired = await repairExtraGatewayServices({
+      options: ctx.doctor?.options ?? {},
+      runtime: ctx.runtime,
+      prompter: makeHealthRepairPrompter(ctx),
+    });
+    return {
+      changes:
+        repaired.removed.length > 0
+          ? repaired.removed.map((line) => `Removed legacy gateway service ${line}.`)
+          : detected.legacyServices.map(
+              (svc) => `Checked legacy gateway service ${svc.label} for removal.`,
+            ),
+      warnings: repaired.failed.map((line) => `Legacy gateway cleanup skipped: ${line}.`),
+      effects: repaired.removed.map((line) => ({
+        kind: "service",
+        action: "remove-legacy-gateway-service",
+        target: line,
+        dryRunSafe: false,
+      })),
+    };
+  },
+};
+
+const gatewayServiceConfigCheck: HealthCheck = {
+  id: "core/doctor/gateway-services/config",
+  kind: "core",
+  description: "Gateway service config drift is detected as structured findings.",
+  source: "doctor",
+  async detect(ctx) {
+    const { detectGatewayServiceConfigIssues } =
+      await import("../commands/doctor-gateway-services.js");
+    const detection = await detectGatewayServiceConfigIssues(ctx.cfg, resolveDoctorMode(ctx.cfg));
+    const findings: HealthFinding[] = [];
+    if (detection.tokenWarning) {
+      findings.push({
+        checkId: "core/doctor/gateway-services/config",
+        severity: "warning",
+        message: detection.tokenWarning,
+        path: "gateway.auth.token",
+      });
+    }
+    if (detection.gatewayRuntimeWarning) {
+      findings.push({
+        checkId: "core/doctor/gateway-services/config",
+        severity: "warning",
+        message: detection.gatewayRuntimeWarning,
+        path: "gateway.runtime",
+      });
+    }
+    if (detection.sourceCheckoutWarning && detection.showSourceCheckoutWarning) {
+      findings.push(
+        noteTextToFinding({
+          checkId: "core/doctor/gateway-services/config",
+          severity: "warning",
+          text: detection.sourceCheckoutWarning,
+        }),
+      );
+    }
+    if (detection.serviceRewriteBlocked) {
+      findings.push({
+        checkId: "core/doctor/gateway-services/config",
+        severity: "warning",
+        message:
+          "Gateway service is running; command/entrypoint rewrites are blocked for this doctor pass.",
+        path: "gateway.service",
+        fixHint:
+          "Stop the service first or use `openclaw gateway install --force` when you want to replace the active launcher.",
+      });
+    }
+    findings.push(
+      ...detection.issues.map((issue) => ({
+        checkId: "core/doctor/gateway-services/config",
+        severity: "warning" as const,
+        message: issue.detail ? `${issue.message} (${issue.detail})` : issue.message,
+        path: "gateway.service",
+        fixHint:
+          "Run `openclaw doctor --fix` to update gateway service config when policy permits it.",
+      })),
+    );
+    return findings;
+  },
+  async repair(ctx) {
+    const { detectGatewayServiceConfigIssues, repairGatewayServiceConfig } =
+      await import("../commands/doctor-gateway-services.js");
+    const detection = await detectGatewayServiceConfigIssues(ctx.cfg, resolveDoctorMode(ctx.cfg));
+    if (detection.issues.length === 0) {
+      const warnings = [
+        detection.tokenWarning,
+        detection.gatewayRuntimeWarning,
+        detection.sourceCheckoutWarning,
+        detection.serviceRewriteBlocked
+          ? "Gateway service is running; leaving supervisor metadata unchanged."
+          : undefined,
+      ].filter((warning): warning is string => Boolean(warning));
+      return {
+        status: warnings.length > 0 ? "skipped" : "repaired",
+        reason:
+          warnings.length > 0 ? "gateway service config issue needs operator action" : undefined,
+        changes: [],
+        warnings,
+      };
+    }
+    if (ctx.dryRun === true) {
+      return {
+        changes: detection.issues.map((issue) =>
+          issue.detail
+            ? `Would update gateway service config for ${issue.message} (${issue.detail}).`
+            : `Would update gateway service config for ${issue.message}.`,
+        ),
+        warnings: [
+          ...(detection.serviceRewriteBlocked
+            ? [
+                "Gateway service is running; real repair would leave supervisor metadata unchanged unless the service is stopped or reinstalled with --force.",
+              ]
+            : []),
+          ...(detection.gatewayRuntimeWarning ? [detection.gatewayRuntimeWarning] : []),
+        ],
+        effects: [
+          {
+            kind: "service",
+            action: "would-update-gateway-service-config",
+            target: "openclaw-gateway",
+            dryRunSafe: false,
+          },
+        ],
+      };
+    }
+    await repairGatewayServiceConfig({
+      cfg: ctx.cfg,
+      mode: resolveDoctorMode(ctx.cfg),
+      runtime: ctx.runtime,
+      prompter: makeHealthRepairPrompter(ctx),
+    });
+    return {
+      changes: ["Checked gateway service config repair path."],
+      warnings: detection.serviceRewriteBlocked
+        ? ["Gateway service was running; supervisor metadata may remain unchanged."]
+        : [],
+      effects: [
+        {
+          kind: "service",
+          action: "update-gateway-service-config",
+          target: "openclaw-gateway",
+          dryRunSafe: false,
+        },
+      ],
+    };
+  },
+};
+
 const browserCheck: HealthCheck = {
   id: "core/doctor/browser",
   kind: "core",
-  description: "Browser readiness is captured as structured findings.",
+  description: "Browser readiness is reported through doctor presentation notes.",
   source: "doctor",
   async detect(ctx) {
     const { noteChromeMcpBrowserReadiness } = await import("../commands/doctor-browser.js");
-    const collector = createNoteCollector("core/doctor/browser");
-    await noteChromeMcpBrowserReadiness(ctx.cfg, { noteFn: collector.noteFn });
-    return collector.findings;
+    await noteChromeMcpBrowserReadiness(ctx.cfg, {
+      noteFn: (message, title) => {
+        void ctx.doctor?.note?.(message, title);
+      },
+    });
+    return [];
   },
 };
 
@@ -677,35 +1507,175 @@ const finalConfigValidationCheck: HealthCheck = {
 const workspaceSuggestionsCheck: HealthCheck = {
   id: "core/doctor/workspace-suggestions",
   kind: "core",
-  description:
-    "Workspace backup and memory-system suggestions are captured as structured findings.",
+  description: "Workspace backup and memory-system suggestions are reported as doctor notes.",
   source: "doctor",
   async detect(ctx) {
     const { collectWorkspaceBackupTip } = await import("../commands/doctor-state-integrity.js");
     const { MEMORY_SYSTEM_PROMPT, shouldSuggestMemorySystem } =
       await import("../commands/doctor-workspace.js");
     const workspaceDir = resolveAgentWorkspaceDir(ctx.cfg, resolveDefaultAgentId(ctx.cfg));
-    const findings: HealthFinding[] = [];
     const backupTip = collectWorkspaceBackupTip(workspaceDir);
     if (backupTip) {
-      findings.push(
-        noteTextToFinding({
-          checkId: "core/doctor/workspace-suggestions",
-          severity: "info",
-          text: backupTip,
-        }),
-      );
+      await ctx.doctor?.note?.(backupTip, "Workspace");
     }
     if (await shouldSuggestMemorySystem(workspaceDir)) {
-      findings.push(
-        noteTextToFinding({
-          checkId: "core/doctor/workspace-suggestions",
-          severity: "info",
-          text: MEMORY_SYSTEM_PROMPT,
-        }),
-      );
+      await ctx.doctor?.note?.(MEMORY_SYSTEM_PROMPT, "Workspace");
     }
-    return findings;
+    return [];
+  },
+};
+
+const shellCompletionCheck: HealthCheck = {
+  id: "core/doctor/shell-completion",
+  kind: "core",
+  description: "Shell completion status is detected and repairable through cached completion.",
+  source: "doctor",
+  async detect(ctx) {
+    const { detectShellCompletionHealth } = await import("../commands/doctor-completion.js");
+    const options =
+      ctx.mode === "lint" ? { ...ctx.doctor?.options, nonInteractive: true } : ctx.doctor?.options;
+    return detectShellCompletionHealth(options);
+  },
+  async repair(ctx) {
+    if (ctx.dryRun === true) {
+      return {
+        changes: ["Would repair shell completion setup."],
+        effects: [
+          {
+            kind: "file",
+            action: "would-repair-shell-completion",
+            target: "shell completion profile/cache",
+            dryRunSafe: false,
+          },
+        ],
+      };
+    }
+    const { repairShellCompletionHealth } = await import("../commands/doctor-completion.js");
+    const result = await repairShellCompletionHealth({
+      options: ctx.doctor?.options,
+      deps: {
+        confirm: ctx.doctor?.confirm,
+      },
+    });
+    return {
+      status: result.status,
+      changes: result.changes,
+      warnings: result.warnings,
+    };
+  },
+};
+
+const startupChannelMaintenanceCheck: HealthCheck = {
+  id: "core/doctor/startup-channel-maintenance",
+  kind: "core",
+  description: "Channel plugin startup maintenance runs through structured doctor repair.",
+  source: "doctor",
+  async detect(ctx, scope) {
+    if (ctx.mode !== "fix" || scope?.findings !== undefined) {
+      return [];
+    }
+    return [
+      {
+        checkId: "core/doctor/startup-channel-maintenance",
+        severity: "info",
+        message: "Channel plugin startup maintenance should run during doctor repair.",
+      },
+    ];
+  },
+  async repair(ctx) {
+    if (ctx.dryRun === true) {
+      return {
+        changes: ["Would run channel plugin startup maintenance."],
+        effects: [
+          {
+            kind: "other",
+            action: "would-run-channel-startup-maintenance",
+            target: "channel plugin startup maintenance",
+            dryRunSafe: false,
+          },
+        ],
+      };
+    }
+    const { maybeRunDoctorStartupChannelMaintenance } =
+      await import("./doctor-startup-channel-maintenance.js");
+    await maybeRunDoctorStartupChannelMaintenance({
+      cfg: ctx.cfg,
+      env: ctx.env,
+      runtime: ctx.runtime,
+      shouldRepair: true,
+    });
+    return { changes: [] };
+  },
+};
+
+const systemdLingerCheck: HealthCheck = {
+  id: "core/doctor/systemd-linger",
+  kind: "core",
+  description: "systemd user linger status is detected and repairable for local Gateway.",
+  source: "doctor",
+  async detect(ctx) {
+    if (
+      ctx.doctor?.options?.nonInteractive === true ||
+      process.platform !== "linux" ||
+      resolveDoctorMode(ctx.cfg) !== "local"
+    ) {
+      return [];
+    }
+    const { resolveGatewayService } = await import("../daemon/service.js");
+    const service = resolveGatewayService();
+    let loaded = false;
+    try {
+      loaded = await service.isLoaded({ env: ctx.env ?? process.env });
+    } catch {
+      loaded = false;
+    }
+    if (!loaded) {
+      return [];
+    }
+    const { SYSTEMD_GATEWAY_LINGER_REASON, detectSystemdUserLingerFindings } =
+      await import("../commands/systemd-linger.js");
+    const findings = await detectSystemdUserLingerFindings({
+      env: ctx.env,
+      reason: SYSTEMD_GATEWAY_LINGER_REASON,
+    });
+    return findings.map(
+      (finding): HealthFinding => ({
+        checkId: "core/doctor/systemd-linger",
+        severity: "warning",
+        message: finding.message,
+        source: "systemd",
+        fixHint: finding.fixHint,
+      }),
+    );
+  },
+  async repair(ctx) {
+    if (ctx.dryRun === true) {
+      return {
+        changes: ["Would enable systemd lingering if it is disabled for the Gateway user."],
+        effects: [
+          {
+            kind: "service",
+            action: "would-enable-systemd-linger",
+            target: "systemd user linger",
+            dryRunSafe: false,
+          },
+        ],
+      };
+    }
+    const { SYSTEMD_GATEWAY_LINGER_REASON, repairSystemdUserLingerFinding } =
+      await import("../commands/systemd-linger.js");
+    const result = await repairSystemdUserLingerFinding({
+      runtime: ctx.runtime,
+      env: ctx.env,
+      confirm: ctx.doctor?.confirm,
+      reason: SYSTEMD_GATEWAY_LINGER_REASON,
+      requireConfirm: true,
+    });
+    return {
+      status: result.status,
+      changes: result.changes,
+      warnings: result.warnings,
+    };
   },
 };
 
@@ -713,13 +1683,24 @@ const convertedWorkflowChecks: readonly HealthCheck[] = [
   claudeCliCheck,
   gatewayAuthCheck,
   legacyStateCheck,
+  legacyPluginManifestsCheck,
+  configuredPluginInstallsCheck,
+  pluginRegistryCheck,
+  sandboxRegistryFilesCheck,
+  sandboxImagesCheck,
+  sandboxScopeCheck,
   legacyWhatsAppCrontabCheck,
+  gatewayExtraServicesCheck,
+  gatewayServiceConfigCheck,
   gatewayPlatformNotesCheck,
+  startupChannelMaintenanceCheck,
   securityCheck,
   browserCheck,
   openAIOAuthTlsCheck,
   hooksModelCheck,
+  systemdLingerCheck,
   bootstrapSizeCheck,
+  shellCompletionCheck,
   workspaceSuggestionsCheck,
 ];
 

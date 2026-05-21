@@ -20,19 +20,59 @@ const mocks = vi.hoisted(() => ({
   logConfigUpdated: vi.fn(),
   shortenHomePath: vi.fn((p: string) => p),
   formatCliCommand: vi.fn((cmd: string) => cmd),
+  resolveGatewayService: vi.fn(),
+  ensureSystemdUserLingerInteractive: vi.fn(),
+  detectSystemdUserLingerFindings: vi.fn(),
+  repairSystemdUserLingerFinding: vi.fn(),
+  maybeRunDoctorStartupChannelMaintenance: vi.fn(),
+  detectShellCompletionHealth: vi.fn(),
+  repairShellCompletionHealth: vi.fn(),
+  registerBundledHealthChecks: vi.fn(),
+  detectSandboxRegistryFileIssues: vi.fn(),
+  detectSandboxImageIssues: vi.fn(),
+  noteSandboxScopeWarnings: vi.fn(),
+  maybeRepairSandboxRegistryFiles: vi.fn(),
+  maybeRepairSandboxImages: vi.fn(),
+  detectExtraGatewayServices: vi.fn(),
+  detectGatewayServiceConfigIssues: vi.fn(),
+  formatExtraGatewayServiceFinding: vi.fn(),
+  maybeScanExtraGatewayServices: vi.fn(),
+  maybeRepairGatewayServiceConfig: vi.fn(),
+  repairExtraGatewayServices: vi.fn(),
+  repairGatewayServiceConfig: vi.fn(),
+  noteMacLaunchAgentOverrides: vi.fn(),
+  noteMacLaunchctlGatewayEnvOverrides: vi.fn(),
+  noteMacStaleOpenClawUpdateLaunchdJobs: vi.fn(),
+  noteChromeMcpBrowserReadiness: vi.fn(),
+  detectLegacyClawdBrowserProfileResidue: vi.fn(),
+  maybeArchiveLegacyClawdBrowserProfileResidue: vi.fn(),
 }));
 
-vi.mock("../commands/doctor/shared/release-configured-plugin-installs.js", () => ({
-  maybeRunConfiguredPluginInstallReleaseStep: mocks.maybeRunConfiguredPluginInstallReleaseStep,
-}));
+vi.mock(
+  "../commands/doctor/shared/release-configured-plugin-installs.js",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../commands/doctor/shared/release-configured-plugin-installs.js")
+      >();
+    return {
+      ...actual,
+      maybeRunConfiguredPluginInstallReleaseStep: mocks.maybeRunConfiguredPluginInstallReleaseStep,
+    };
+  },
+);
 
 vi.mock("../terminal/note.js", () => ({
   note: mocks.note,
 }));
 
-vi.mock("../version.js", () => ({
-  VERSION: "2026.5.2-test",
-}));
+vi.mock("../version.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../version.js")>();
+  return {
+    ...actual,
+    VERSION: "2026.5.2-test",
+  };
+});
 
 vi.mock("../config/config.js", () => ({
   CONFIG_PATH: "/tmp/fake-openclaw.json",
@@ -48,12 +88,76 @@ vi.mock("../config/logging.js", () => ({
   logConfigUpdated: mocks.logConfigUpdated,
 }));
 
-vi.mock("../utils.js", () => ({
-  shortenHomePath: mocks.shortenHomePath,
-}));
+vi.mock("../utils.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../utils.js")>();
+  return {
+    ...actual,
+    shortenHomePath: mocks.shortenHomePath,
+  };
+});
 
 vi.mock("../cli/command-format.js", () => ({
   formatCliCommand: mocks.formatCliCommand,
+}));
+
+vi.mock("../daemon/service.js", () => ({
+  resolveGatewayService: mocks.resolveGatewayService,
+}));
+
+vi.mock("../commands/systemd-linger.js", () => ({
+  SYSTEMD_GATEWAY_LINGER_REASON:
+    "Gateway runs as a systemd user service. Without lingering, systemd stops the user session on logout/idle and kills the Gateway.",
+  ensureSystemdUserLingerInteractive: mocks.ensureSystemdUserLingerInteractive,
+  detectSystemdUserLingerFindings: mocks.detectSystemdUserLingerFindings,
+  repairSystemdUserLingerFinding: mocks.repairSystemdUserLingerFinding,
+}));
+
+vi.mock("./doctor-startup-channel-maintenance.js", () => ({
+  maybeRunDoctorStartupChannelMaintenance: mocks.maybeRunDoctorStartupChannelMaintenance,
+}));
+
+vi.mock("./bundled-health-checks.js", () => ({
+  registerBundledHealthChecks: mocks.registerBundledHealthChecks,
+}));
+
+vi.mock("../commands/doctor-completion.js", () => ({
+  detectShellCompletionHealth: mocks.detectShellCompletionHealth,
+  repairShellCompletionHealth: mocks.repairShellCompletionHealth,
+}));
+
+vi.mock("../commands/doctor-sandbox.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../commands/doctor-sandbox.js")>();
+  return {
+    ...actual,
+    detectSandboxRegistryFileIssues: mocks.detectSandboxRegistryFileIssues,
+    detectSandboxImageIssues: mocks.detectSandboxImageIssues,
+    noteSandboxScopeWarnings: mocks.noteSandboxScopeWarnings,
+    maybeRepairSandboxRegistryFiles: mocks.maybeRepairSandboxRegistryFiles,
+    maybeRepairSandboxImages: mocks.maybeRepairSandboxImages,
+  };
+});
+
+vi.mock("../commands/doctor-browser.js", () => ({
+  noteChromeMcpBrowserReadiness: mocks.noteChromeMcpBrowserReadiness,
+  detectLegacyClawdBrowserProfileResidue: mocks.detectLegacyClawdBrowserProfileResidue,
+  maybeArchiveLegacyClawdBrowserProfileResidue: mocks.maybeArchiveLegacyClawdBrowserProfileResidue,
+}));
+
+vi.mock("../commands/doctor-gateway-services.js", () => ({
+  detectExtraGatewayServices: mocks.detectExtraGatewayServices,
+  detectGatewayServiceConfigIssues: mocks.detectGatewayServiceConfigIssues,
+  formatExtraGatewayServiceFinding: mocks.formatExtraGatewayServiceFinding,
+  maybeScanExtraGatewayServices: mocks.maybeScanExtraGatewayServices,
+  maybeRepairGatewayServiceConfig: mocks.maybeRepairGatewayServiceConfig,
+  repairExtraGatewayServices: mocks.repairExtraGatewayServices,
+  repairGatewayServiceConfig: mocks.repairGatewayServiceConfig,
+}));
+
+vi.mock("../commands/doctor-platform-notes.js", () => ({
+  noteMacLaunchAgentOverrides: mocks.noteMacLaunchAgentOverrides,
+  noteMacLaunchctlGatewayEnvOverrides: mocks.noteMacLaunchctlGatewayEnvOverrides,
+  noteMacStaleOpenClawUpdateLaunchdJobs: mocks.noteMacStaleOpenClawUpdateLaunchdJobs,
+  collectMacGatewayPlatformWarnings: vi.fn(async () => []),
 }));
 
 function requireDoctorContribution(id: string) {
@@ -93,6 +197,81 @@ describe("doctor health contributions", () => {
       valid: true,
       config: {},
       issues: [],
+    });
+    mocks.resolveGatewayService.mockReset();
+    mocks.resolveGatewayService.mockReturnValue({
+      isLoaded: vi.fn(async () => true),
+    });
+    mocks.ensureSystemdUserLingerInteractive.mockReset();
+    mocks.ensureSystemdUserLingerInteractive.mockResolvedValue(undefined);
+    mocks.detectSystemdUserLingerFindings.mockReset();
+    mocks.detectSystemdUserLingerFindings.mockResolvedValue([
+      {
+        kind: "disabled",
+        user: "alice",
+        message: "Gateway needs lingering.",
+        fixHint: "Run manually: sudo loginctl enable-linger alice",
+      },
+    ]);
+    mocks.repairSystemdUserLingerFinding.mockReset();
+    mocks.repairSystemdUserLingerFinding.mockResolvedValue({
+      status: "repaired",
+      changes: ["Enabled systemd lingering for alice."],
+      warnings: [],
+    });
+    mocks.maybeRunDoctorStartupChannelMaintenance.mockReset();
+    mocks.maybeRunDoctorStartupChannelMaintenance.mockResolvedValue(undefined);
+    mocks.detectShellCompletionHealth.mockReset();
+    mocks.detectShellCompletionHealth.mockResolvedValue([]);
+    mocks.repairShellCompletionHealth.mockReset();
+    mocks.repairShellCompletionHealth.mockResolvedValue({
+      status: "repaired",
+      changes: ["Shell completion repaired."],
+      warnings: [],
+    });
+    mocks.registerBundledHealthChecks.mockReset();
+    mocks.detectSandboxRegistryFileIssues.mockReset();
+    mocks.detectSandboxRegistryFileIssues.mockResolvedValue([]);
+    mocks.detectSandboxImageIssues.mockReset();
+    mocks.detectSandboxImageIssues.mockResolvedValue([]);
+    mocks.noteSandboxScopeWarnings.mockReset();
+    mocks.maybeRepairSandboxRegistryFiles.mockReset();
+    mocks.maybeRepairSandboxRegistryFiles.mockResolvedValue(undefined);
+    mocks.maybeRepairSandboxImages.mockReset();
+    mocks.maybeRepairSandboxImages.mockImplementation(async (cfg: unknown) => cfg);
+    mocks.detectExtraGatewayServices.mockReset();
+    mocks.detectExtraGatewayServices.mockResolvedValue({
+      services: [],
+      legacyServices: [],
+      cleanupHints: [],
+    });
+    mocks.detectGatewayServiceConfigIssues.mockReset();
+    mocks.detectGatewayServiceConfigIssues.mockResolvedValue({
+      status: "clean",
+      issues: [],
+    });
+    mocks.formatExtraGatewayServiceFinding.mockReset();
+    mocks.formatExtraGatewayServiceFinding.mockImplementation(
+      (svc: { label: string }) => `Gateway-like service detected: ${svc.label}.`,
+    );
+    mocks.maybeScanExtraGatewayServices.mockReset();
+    mocks.maybeScanExtraGatewayServices.mockResolvedValue(undefined);
+    mocks.maybeRepairGatewayServiceConfig.mockReset();
+    mocks.maybeRepairGatewayServiceConfig.mockResolvedValue(undefined);
+    mocks.noteMacLaunchAgentOverrides.mockReset();
+    mocks.noteMacLaunchAgentOverrides.mockResolvedValue(undefined);
+    mocks.noteMacLaunchctlGatewayEnvOverrides.mockReset();
+    mocks.noteMacLaunchctlGatewayEnvOverrides.mockResolvedValue(undefined);
+    mocks.noteMacStaleOpenClawUpdateLaunchdJobs.mockReset();
+    mocks.noteMacStaleOpenClawUpdateLaunchdJobs.mockResolvedValue(undefined);
+    mocks.noteChromeMcpBrowserReadiness.mockReset();
+    mocks.noteChromeMcpBrowserReadiness.mockResolvedValue(undefined);
+    mocks.detectLegacyClawdBrowserProfileResidue.mockReset();
+    mocks.detectLegacyClawdBrowserProfileResidue.mockResolvedValue(undefined);
+    mocks.maybeArchiveLegacyClawdBrowserProfileResidue.mockReset();
+    mocks.maybeArchiveLegacyClawdBrowserProfileResidue.mockResolvedValue({
+      changes: ["Archived legacy clawd managed browser profile residue."],
+      warnings: [],
     });
   });
 
@@ -198,15 +377,365 @@ describe("doctor health contributions", () => {
     expect(ids.indexOf("doctor:skills")).toBeLessThan(ids.indexOf("doctor:write-config"));
   });
 
-  it("runs structured repairs before legacy skill repairs and config writes", () => {
+  it("keeps converted structured repairs at their original contribution positions", () => {
     const ids = resolveDoctorHealthContributions().map((entry) => entry.id);
 
-    expect(ids.indexOf("doctor:structured-health-repairs")).toBeGreaterThan(-1);
-    expect(ids.indexOf("doctor:structured-health-repairs")).toBeLessThan(
-      ids.indexOf("doctor:skills"),
+    expect(ids).not.toContain("doctor:structured-health-repairs");
+    expect(ids.indexOf("doctor:startup-channel-maintenance")).toBeGreaterThan(
+      ids.indexOf("doctor:gateway-services"),
     );
-    expect(ids.indexOf("doctor:structured-health-repairs")).toBeLessThan(
-      ids.indexOf("doctor:write-config"),
+    expect(ids.indexOf("doctor:systemd-linger")).toBeGreaterThan(ids.indexOf("doctor:hooks-model"));
+    expect(ids.indexOf("doctor:shell-completion")).toBeGreaterThan(
+      ids.indexOf("doctor:bootstrap-size"),
+    );
+    expect(ids.indexOf("doctor:sandbox")).toBeGreaterThan(ids.indexOf("doctor:legacy-cron"));
+    expect(ids.indexOf("doctor:sandbox")).toBeLessThan(ids.indexOf("doctor:gateway-services"));
+  });
+
+  it("runs structured sandbox registry and image repairs at the sandbox contribution position", async () => {
+    mocks.detectSandboxRegistryFileIssues.mockResolvedValue([
+      {
+        kind: "containers",
+        registryPath: "/tmp/openclaw/sandbox/containers.json",
+        shardedDir: "/tmp/openclaw/sandbox/containers",
+        exists: true,
+        valid: true,
+        entries: 2,
+      },
+    ]);
+    mocks.detectSandboxImageIssues.mockResolvedValue([
+      {
+        kind: "missing-image",
+        imageKind: "base",
+        image: "openclaw/sandbox:local",
+        path: "agents.defaults.sandbox.docker.image",
+        buildScript: "scripts/sandbox-setup.sh",
+        message: "Sandbox base image missing: openclaw/sandbox:local.",
+        fixHint: "Build it with scripts/sandbox-setup.sh.",
+      },
+    ]);
+    const contribution = requireDoctorContribution("doctor:sandbox");
+    const ctx = {
+      cfg: { agents: { defaults: { sandbox: { mode: "all" } } } },
+      configResult: { cfg: {}, sourceLastTouchedVersion: "2026.5.2-test" },
+      sourceConfigValid: true,
+      prompter: buildDoctorPrompter(true),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      options: { dryRun: true, diff: true },
+      env: {},
+      cfgForPersistence: { agents: { defaults: { sandbox: { mode: "all" } } } },
+      configPath: "/tmp/fake-openclaw.json",
+    } as Parameters<(typeof contribution)["run"]>[0];
+
+    await contribution.run(ctx);
+
+    expect(mocks.maybeRepairSandboxRegistryFiles).not.toHaveBeenCalled();
+    expect(mocks.maybeRepairSandboxImages).not.toHaveBeenCalled();
+    expect(mocks.noteSandboxScopeWarnings).toHaveBeenCalledWith(ctx.cfg);
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("Would migrate legacy sandbox containers registry"),
+      "Doctor changes",
+    );
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("Would build or pull missing sandbox base image"),
+      "Doctor changes",
+    );
+  });
+
+  it("runs multiple positional core repairs without registering bundled checks repeatedly", async () => {
+    mocks.detectShellCompletionHealth
+      .mockResolvedValueOnce([
+        {
+          checkId: "core/doctor/shell-completion",
+          severity: "warning",
+          message: "Shell completion cache is missing.",
+          path: "shellCompletion.zsh",
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    const ctx = {
+      cfg: {
+        plugins: {
+          entries: {
+            policy: {
+              enabled: true,
+              config: { enabled: true },
+            },
+          },
+        },
+      },
+      configResult: { cfg: {}, sourceLastTouchedVersion: "2026.5.2-test" },
+      sourceConfigValid: true,
+      prompter: buildDoctorPrompter(true),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      options: {},
+      env: { OPENCLAW_TEST: "1" },
+      cfgForPersistence: {},
+      configPath: "/tmp/fake-openclaw.json",
+    } as Parameters<ReturnType<typeof requireDoctorContribution>["run"]>[0];
+
+    await requireDoctorContribution("doctor:startup-channel-maintenance").run(ctx);
+    await requireDoctorContribution("doctor:shell-completion").run(ctx);
+
+    expect(mocks.registerBundledHealthChecks).not.toHaveBeenCalled();
+  });
+
+  it("runs structured gateway service repairs at the gateway services contribution position", async () => {
+    mocks.detectGatewayServiceConfigIssues.mockResolvedValue({
+      status: "issue",
+      serviceRewriteBlocked: false,
+      issues: [
+        {
+          code: "gateway-port-mismatch",
+          message: "Gateway service port does not match current gateway config.",
+          detail: "18789 -> 18888",
+          level: "recommended",
+        },
+      ],
+    });
+    const contribution = requireDoctorContribution("doctor:gateway-services");
+    const ctx = {
+      cfg: { gateway: { port: 18888 } },
+      configResult: { cfg: {}, sourceLastTouchedVersion: "2026.4.29" },
+      sourceConfigValid: true,
+      prompter: buildDoctorPrompter(true),
+      options: { dryRun: true },
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      env: {},
+      cfgForPersistence: { gateway: { port: 18888 } },
+      configPath: "/tmp/fake-openclaw.json",
+    } as Parameters<(typeof contribution)["run"]>[0];
+
+    await contribution.run(ctx);
+
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("Would update gateway service config"),
+      "Doctor changes",
+    );
+    expect(mocks.maybeScanExtraGatewayServices).not.toHaveBeenCalled();
+    expect(mocks.maybeRepairGatewayServiceConfig).not.toHaveBeenCalled();
+    expect(mocks.noteMacLaunchAgentOverrides).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs structured systemd linger repair at the systemd contribution position", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const contribution = requireDoctorContribution("doctor:systemd-linger");
+    const ctx = {
+      cfg: { gateway: { mode: "local" } },
+      configResult: { cfg: {}, sourceLastTouchedVersion: "2026.5.2-test" },
+      sourceConfigValid: true,
+      prompter: buildDoctorPrompter(true),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      options: {},
+      env: {},
+      cfgForPersistence: { gateway: { mode: "local" } },
+      configPath: "/tmp/fake-openclaw.json",
+    } as Parameters<(typeof contribution)["run"]>[0];
+
+    await contribution.run(ctx);
+
+    expect(mocks.repairSystemdUserLingerFinding).toHaveBeenCalledWith(
+      expect.objectContaining({
+        env: {},
+        requireConfirm: true,
+      }),
+    );
+  });
+
+  it("runs structured startup channel maintenance repair at its contribution position", async () => {
+    const contribution = requireDoctorContribution("doctor:startup-channel-maintenance");
+    const ctx = {
+      cfg: { channels: { matrix: { homeserver: "https://matrix.example.org" } } },
+      configResult: { cfg: {}, sourceLastTouchedVersion: "2026.5.2-test" },
+      sourceConfigValid: true,
+      prompter: buildDoctorPrompter(true),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      options: {},
+      env: { OPENCLAW_TEST: "1" },
+      cfgForPersistence: { channels: { matrix: { homeserver: "https://matrix.example.org" } } },
+      configPath: "/tmp/fake-openclaw.json",
+    } as Parameters<(typeof contribution)["run"]>[0];
+
+    await contribution.run(ctx);
+
+    expect(mocks.maybeRunDoctorStartupChannelMaintenance).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cfg: ctx.cfg,
+        runtime: ctx.runtime,
+        shouldRepair: true,
+      }),
+    );
+  });
+
+  it("previews startup channel maintenance during positional dry-run without side effects", async () => {
+    const contribution = requireDoctorContribution("doctor:startup-channel-maintenance");
+    const ctx = {
+      cfg: { channels: { matrix: { homeserver: "https://matrix.example.org" } } },
+      configResult: { cfg: {}, sourceLastTouchedVersion: "2026.5.2-test" },
+      sourceConfigValid: true,
+      prompter: buildDoctorPrompter(true),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      options: { dryRun: true, diff: true },
+      env: { OPENCLAW_TEST: "1" },
+      cfgForPersistence: { channels: { matrix: { homeserver: "https://matrix.example.org" } } },
+      configPath: "/tmp/fake-openclaw.json",
+    } as Parameters<(typeof contribution)["run"]>[0];
+
+    await contribution.run(ctx);
+
+    expect(mocks.maybeRunDoctorStartupChannelMaintenance).not.toHaveBeenCalled();
+    expect(mocks.note).toHaveBeenCalledWith(
+      "Would run channel plugin startup maintenance.",
+      "Doctor changes",
+    );
+  });
+
+  it("runs structured browser residue repair at the browser contribution position", async () => {
+    const residue = {
+      legacyProfileDir: "/tmp/openclaw-home/browser/clawd",
+      legacyUserDataDir: "/tmp/openclaw-home/browser/clawd/user-data",
+      canonicalUserDataDir: "/tmp/openclaw-home/browser/openclaw/user-data",
+    };
+    mocks.detectLegacyClawdBrowserProfileResidue
+      .mockResolvedValueOnce(residue)
+      .mockResolvedValueOnce(residue)
+      .mockResolvedValueOnce(undefined);
+    const contribution = requireDoctorContribution("doctor:browser");
+    const ctx = {
+      cfg: { browser: { profiles: { openclaw: { color: "#FF4500" } } } },
+      configResult: { cfg: {}, sourceLastTouchedVersion: "2026.5.2-test" },
+      sourceConfigValid: true,
+      prompter: buildDoctorPrompter(true),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      options: {},
+      env: {},
+      cfgForPersistence: { browser: { profiles: { openclaw: { color: "#FF4500" } } } },
+      configPath: "/tmp/openclaw-home/openclaw.json",
+    } as Parameters<(typeof contribution)["run"]>[0];
+
+    await contribution.run(ctx);
+
+    expect(mocks.noteChromeMcpBrowserReadiness).toHaveBeenCalledWith(ctx.cfg);
+    expect(mocks.maybeArchiveLegacyClawdBrowserProfileResidue).toHaveBeenCalledWith(ctx.cfg, {
+      configDir: "/tmp/openclaw-home",
+    });
+  });
+
+  it("passes dry-run and diff into positional structured repairs before doctor exposes the flags", async () => {
+    const residue = {
+      legacyProfileDir: "/tmp/openclaw-home/browser/clawd",
+      legacyUserDataDir: "/tmp/openclaw-home/browser/clawd/user-data",
+      canonicalUserDataDir: "/tmp/openclaw-home/browser/openclaw/user-data",
+    };
+    mocks.detectLegacyClawdBrowserProfileResidue.mockResolvedValue(residue);
+    const contribution = requireDoctorContribution("doctor:browser");
+    const ctx = {
+      cfg: { browser: { profiles: { openclaw: { color: "#FF4500" } } } },
+      configResult: { cfg: {}, sourceLastTouchedVersion: "2026.5.2-test" },
+      sourceConfigValid: true,
+      prompter: buildDoctorPrompter(true),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      options: { dryRun: true, diff: true },
+      env: {},
+      cfgForPersistence: { browser: { profiles: { openclaw: { color: "#FF4500" } } } },
+      configPath: "/tmp/openclaw-home/openclaw.json",
+    } as Parameters<(typeof contribution)["run"]>[0];
+
+    await contribution.run(ctx);
+
+    expect(mocks.maybeArchiveLegacyClawdBrowserProfileResidue).not.toHaveBeenCalled();
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("Would archive legacy clawd managed browser profile residue."),
+      "Doctor changes",
+    );
+  });
+
+  it("runs structured shell completion repair at the shell contribution position", async () => {
+    mocks.detectShellCompletionHealth
+      .mockResolvedValueOnce([
+        {
+          checkId: "core/doctor/shell-completion",
+          severity: "warning",
+          message: "Shell completion cache is missing.",
+          path: "shellCompletion.zsh",
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    const contribution = requireDoctorContribution("doctor:shell-completion");
+    const ctx = {
+      cfg: {},
+      configResult: { cfg: {}, sourceLastTouchedVersion: "2026.5.2-test" },
+      sourceConfigValid: true,
+      prompter: buildDoctorPrompter(true),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      options: {},
+      env: {},
+      cfgForPersistence: {},
+      configPath: "/tmp/fake-openclaw.json",
+    } as Parameters<(typeof contribution)["run"]>[0];
+
+    await contribution.run(ctx);
+
+    expect(mocks.repairShellCompletionHealth).toHaveBeenCalledWith({
+      options: ctx.options,
+      deps: {
+        confirm: expect.any(Function),
+      },
+    });
+  });
+
+  it("previews shell completion during positional dry-run without installing completion", async () => {
+    mocks.detectShellCompletionHealth.mockResolvedValueOnce([
+      {
+        checkId: "core/doctor/shell-completion",
+        severity: "warning",
+        message: "Shell completion cache is missing.",
+        path: "shellCompletion.zsh",
+      },
+    ]);
+    const contribution = requireDoctorContribution("doctor:shell-completion");
+    const ctx = {
+      cfg: {},
+      configResult: { cfg: {}, sourceLastTouchedVersion: "2026.5.2-test" },
+      sourceConfigValid: true,
+      prompter: buildDoctorPrompter(true),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      options: { dryRun: true, diff: true },
+      env: {},
+      cfgForPersistence: {},
+      configPath: "/tmp/fake-openclaw.json",
+    } as Parameters<(typeof contribution)["run"]>[0];
+
+    await contribution.run(ctx);
+
+    expect(mocks.repairShellCompletionHealth).not.toHaveBeenCalled();
+    expect(mocks.note).toHaveBeenCalledWith(
+      "Would repair shell completion setup.",
+      "Doctor changes",
+    );
+  });
+
+  it("previews systemd linger during positional dry-run without enabling linger", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const contribution = requireDoctorContribution("doctor:systemd-linger");
+    const ctx = {
+      cfg: { gateway: { mode: "local" } },
+      configResult: { cfg: {}, sourceLastTouchedVersion: "2026.5.2-test" },
+      sourceConfigValid: true,
+      prompter: buildDoctorPrompter(true),
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      options: { dryRun: true, diff: true },
+      env: {},
+      cfgForPersistence: { gateway: { mode: "local" } },
+      configPath: "/tmp/fake-openclaw.json",
+    } as Parameters<(typeof contribution)["run"]>[0];
+
+    await contribution.run(ctx);
+
+    expect(mocks.repairSystemdUserLingerFinding).not.toHaveBeenCalled();
+    expect(mocks.note).toHaveBeenCalledWith(
+      "Would enable systemd lingering if it is disabled for the Gateway user.",
+      "Doctor changes",
     );
   });
 
