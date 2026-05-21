@@ -73,6 +73,7 @@ function resolveThinkingPolicyContext(params: {
     normalizedProvider,
     modelId,
     modelKey,
+    source: candidate?.source,
     reasoning: candidate?.reasoning,
     compat: candidate?.compat,
   };
@@ -166,9 +167,6 @@ export function resolveThinkingProfile(params: {
     modelId: context.modelId,
     reasoning: context.reasoning,
   };
-  if (context.reasoning === false) {
-    return buildOffOnlyThinkingProfile();
-  }
   const pluginProfile = resolveProviderThinkingProfile({
     provider: context.normalizedProvider,
     context: providerContext,
@@ -176,8 +174,17 @@ export function resolveThinkingProfile(params: {
   if (pluginProfile) {
     const normalized = normalizeThinkingProfile(pluginProfile);
     if (normalized.levels.length > 0) {
-      return normalized;
+      if (
+        context.reasoning !== false ||
+        (context.source === "runtime" &&
+          pluginProfile.overridesRuntimeCatalogReasoningFalse === true)
+      ) {
+        return normalized;
+      }
     }
+  }
+  if (context.reasoning === false) {
+    return buildOffOnlyThinkingProfile();
   }
 
   const defaultLevel = resolveProviderDefaultThinkingLevel({

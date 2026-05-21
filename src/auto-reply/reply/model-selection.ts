@@ -34,6 +34,10 @@ import {
 } from "./stored-model-override.js";
 
 type ModelCatalog = ModelCatalogEntry[];
+type ThinkingCatalogSource = "configured" | "runtime";
+type ThinkingCatalogEntryWithSource = ModelCatalogEntry & {
+  source?: ThinkingCatalogSource;
+};
 
 type ModelSelectionState = {
   provider: string;
@@ -348,13 +352,44 @@ export async function createModelSelectionState(params: {
     }
   }
 
-  let thinkingCatalog: ModelCatalog | undefined;
+  let thinkingCatalog: ThinkingCatalogEntryWithSource[] | undefined;
+  const configuredThinkingEntriesByKey = new Map(
+    configuredModelCatalog.map((entry) => [modelKey(entry.provider, entry.id), entry]),
+  );
+  const withThinkingCatalogSource = (
+    catalog: ModelCatalog,
+    source: ThinkingCatalogSource,
+  ): ThinkingCatalogEntryWithSource[] =>
+    catalog.map((entry) => {
+      const configuredEntry = configuredThinkingEntriesByKey.get(
+        modelKey(entry.provider, entry.id),
+      );
+      if (configuredEntry) {
+        const reasoningSource =
+          configuredEntry.reasoning === undefined
+            ? ((entry as ThinkingCatalogEntryWithSource).source ?? source)
+            : "configured";
+        return {
+          ...entry,
+          ...Object.fromEntries(
+            Object.entries(configuredEntry).filter(([, value]) => value !== undefined),
+          ),
+          source: reasoningSource,
+        };
+      }
+      return {
+        ...entry,
+        source: (entry as ThinkingCatalogEntryWithSource).source ?? source,
+      };
+    });
   const resolveThinkingCatalog = async () => {
     if (thinkingCatalog) {
       return thinkingCatalog;
     }
     let catalogForThinking =
       modelCatalog && modelCatalog.length > 0 ? modelCatalog : allowedModelCatalog;
+    let catalogSource: ThinkingCatalogSource =
+      modelCatalog && modelCatalog.length > 0 ? "runtime" : "configured";
     const selectedCatalogEntry = catalogForThinking?.find(
       (entry) => entry.provider === provider && entry.id === model,
     );
@@ -366,14 +401,18 @@ export async function createModelSelectionState(params: {
       const runtimeSelectedEntry = modelCatalog.find(
         (entry) => entry.provider === provider && entry.id === model,
       );
-      catalogForThinking =
-        runtimeSelectedEntry || !catalogForThinking || catalogForThinking.length === 0
-          ? modelCatalog.length > 0
-            ? modelCatalog
-            : allowedModelCatalog
-          : allowedModelCatalog;
+      if (runtimeSelectedEntry || !catalogForThinking || catalogForThinking.length === 0) {
+        catalogForThinking = modelCatalog.length > 0 ? modelCatalog : allowedModelCatalog;
+        catalogSource = modelCatalog.length > 0 ? "runtime" : "configured";
+      } else {
+        catalogForThinking = allowedModelCatalog;
+        catalogSource = "configured";
+      }
     }
-    thinkingCatalog = catalogForThinking.length > 0 ? catalogForThinking : undefined;
+    thinkingCatalog =
+      catalogForThinking.length > 0
+        ? withThinkingCatalogSource(catalogForThinking, catalogSource)
+        : undefined;
     return thinkingCatalog;
   };
 

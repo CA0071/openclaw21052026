@@ -192,6 +192,89 @@ describe("listThinkingLevels", () => {
     ).toBe("off");
   });
 
+  it.each(["openai", "openai-codex"])(
+    "uses the %s provider profile when stale catalog metadata marks gpt-5.5 reasoning=false",
+    (provider) => {
+      providerRuntimeMocks.resolveProviderThinkingProfile.mockImplementation(({ provider: id }) =>
+        id === provider
+          ? {
+              levels: [
+                { id: "off" },
+                { id: "minimal" },
+                { id: "low" },
+                { id: "medium" },
+                { id: "high" },
+                { id: "xhigh" },
+              ],
+              overridesRuntimeCatalogReasoningFalse: true,
+            }
+          : undefined,
+      );
+      const catalog = [
+        {
+          provider,
+          id: "gpt-5.5",
+          name: "GPT-5.5",
+          source: "runtime" as const,
+          reasoning: false,
+        },
+      ];
+
+      expect(listThinkingLevels(provider, "gpt-5.5", catalog)).toEqual([
+        "off",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+      ]);
+      expect(
+        isThinkingLevelSupported({
+          provider,
+          model: "gpt-5.5",
+          level: "xhigh",
+          catalog,
+        }),
+      ).toBe(true);
+    },
+  );
+
+  it.each(["openai", "openai-codex"])(
+    "preserves explicit configured %s reasoning=false opt-outs",
+    (provider) => {
+      providerRuntimeMocks.resolveProviderThinkingProfile.mockReturnValue({
+        levels: [
+          { id: "off" },
+          { id: "minimal" },
+          { id: "low" },
+          { id: "medium" },
+          { id: "high" },
+          { id: "xhigh" },
+        ],
+        overridesRuntimeCatalogReasoningFalse: true,
+      });
+      const catalog = [
+        {
+          provider,
+          id: "gpt-5.5",
+          name: "GPT-5.5",
+          source: "configured" as const,
+          reasoning: false,
+        },
+      ];
+
+      expect(listThinkingLevels(provider, "gpt-5.5", catalog)).toEqual(["off"]);
+      expect(
+        isThinkingLevelSupported({
+          provider,
+          model: "gpt-5.5",
+          level: "xhigh",
+          catalog,
+        }),
+      ).toBe(false);
+    },
+  );
+
   it("passes catalog reasoning into provider thinking profiles for support checks", () => {
     providerRuntimeMocks.resolveProviderThinkingProfile.mockImplementation(({ context }) => ({
       levels:
