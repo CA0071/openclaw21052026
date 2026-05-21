@@ -223,6 +223,10 @@ export async function runGatewayLoop(params: {
             setTimeout(resolve, LAUNCHD_SUPERVISED_RESTART_EXIT_DELAY_MS);
           });
         }
+        if (respawn.detail === "systemd-update-exit-78") {
+          exitProcess(78);
+          return;
+        }
         exitProcess(0);
         return;
       }
