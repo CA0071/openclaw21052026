@@ -166,6 +166,12 @@ function createSessionsSpawnToolSchema(params: {
       params.acpAvailable ? SESSIONS_SPAWN_RUNTIMES : (["subagent"] as const),
     ),
     agentId: Type.Optional(Type.String()),
+    execution: Type.Optional(
+      Type.Object({
+        backend: Type.Optional(Type.String()),
+        profile: Type.Optional(Type.String()),
+      }),
+    ),
     model: Type.Optional(Type.String()),
     thinking: Type.Optional(Type.String()),
     cwd: Type.Optional(Type.String()),
@@ -294,6 +300,13 @@ export function createSessionsSpawnTool(
       const label = readStringParam(params, "label") ?? "";
       const runtime = params.runtime === "acp" ? "acp" : "subagent";
       const requestedAgentId = readStringParam(params, "agentId");
+      const execution =
+        params.execution && typeof params.execution === "object" && !Array.isArray(params.execution)
+          ? {
+              backend: readStringParam(params.execution as Record<string, unknown>, "backend"),
+              profile: readStringParam(params.execution as Record<string, unknown>, "profile"),
+            }
+          : undefined;
       const resumeSessionId = readStringParam(params, "resumeSessionId");
       const modelOverride = normalizeToolModelOverride(readStringParam(params, "model"));
       const thinkingOverrideRaw = readStringParam(params, "thinking");
@@ -388,6 +401,7 @@ export function createSessionsSpawnTool(
             thread,
             sandbox,
             streamTo,
+            execution,
           },
           {
             agentSessionKey: opts?.agentSessionKey,
@@ -446,6 +460,7 @@ export function createSessionsSpawnTool(
               runTimeoutSeconds,
               expectsCompletionMessage: shouldExpectCompletionMessage,
               spawnMode: trackedSpawnMode,
+              execution: result.execution,
             });
           } catch (err) {
             // Best-effort only: the ACP turn was already started above, so deleting the
@@ -480,6 +495,7 @@ export function createSessionsSpawnTool(
           context,
           lightContext,
           expectsCompletionMessage,
+          execution,
           attachments,
           attachMountPath:
             params.attachAs && typeof params.attachAs === "object"
