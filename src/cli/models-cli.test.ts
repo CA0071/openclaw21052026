@@ -231,6 +231,23 @@ describe("models cli", () => {
     expectCommandOptions(modelsAuthListCommand, { agent: "poe", json: true });
   });
 
+  it("passes paste-token --token through to the auth command", async () => {
+    await runModelsCommand([
+      "models",
+      "auth",
+      "paste-token",
+      "--provider",
+      "anthropic",
+      "--token",
+      "sk-ant-oat01-token",
+    ]);
+
+    expect(modelsAuthPasteTokenCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "anthropic", token: "sk-ant-oat01-token" }),
+      expect.any(Object),
+    );
+  });
+
   it.each([
     {
       label: "set",
@@ -246,6 +263,29 @@ describe("models cli", () => {
     await expect(runModelsCommand(args)).rejects.toThrow("does not support --agent");
 
     expect(command).not.toHaveBeenCalled();
+  });
+
+  it("passes --token to models auth paste-token", async () => {
+    await runModelsCommand([
+      "models",
+      "auth",
+      "--agent",
+      "poe",
+      "paste-token",
+      "--provider",
+      "anthropic",
+      "--token",
+      "sk-ant-oat01-token",
+    ]);
+
+    expect(modelsAuthPasteTokenCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent: "poe",
+        provider: "anthropic",
+        token: "sk-ant-oat01-token",
+      }),
+      expect.any(Object),
+    );
   });
 
   it("shows help for models auth without error exit", async () => {
