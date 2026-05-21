@@ -103,6 +103,7 @@ export type CodexAppServerRuntimeOptions = {
   start: CodexAppServerStartOptions;
   codeModeOnly: boolean;
   requestTimeoutMs: number;
+  startupTimeoutMs: number;
   turnCompletionIdleTimeoutMs: number;
   approvalPolicy: CodexAppServerEffectiveApprovalPolicy;
   sandbox: CodexAppServerSandboxMode;
@@ -130,6 +131,7 @@ export type CodexPluginConfig = {
     clearEnv?: string[];
     codeModeOnly?: boolean;
     requestTimeoutMs?: number;
+    startupTimeoutMs?: number;
     turnCompletionIdleTimeoutMs?: number;
     approvalPolicy?: CodexAppServerApprovalPolicy;
     sandbox?: CodexAppServerSandboxMode;
@@ -150,6 +152,7 @@ export const CODEX_APP_SERVER_CONFIG_KEYS = [
   "clearEnv",
   "codeModeOnly",
   "requestTimeoutMs",
+  "startupTimeoutMs",
   "turnCompletionIdleTimeoutMs",
   "approvalPolicy",
   "sandbox",
@@ -258,6 +261,7 @@ const codexPluginConfigSchema = z
         clearEnv: z.array(z.string()).optional(),
         codeModeOnly: z.boolean().optional(),
         requestTimeoutMs: z.number().positive().optional(),
+        startupTimeoutMs: z.number().positive().optional(),
         turnCompletionIdleTimeoutMs: z.number().positive().optional(),
         approvalPolicy: codexAppServerApprovalPolicySchema.optional(),
         sandbox: codexAppServerSandboxSchema.optional(),
@@ -373,6 +377,7 @@ export function resolveCodexAppServerRuntimeOptions(
     },
     codeModeOnly: config.codeModeOnly === true,
     requestTimeoutMs: normalizePositiveNumber(config.requestTimeoutMs, 60_000),
+    startupTimeoutMs: normalizePositiveNumber(config.startupTimeoutMs, 120_000),
     turnCompletionIdleTimeoutMs: normalizePositiveNumber(
       config.turnCompletionIdleTimeoutMs,
       60_000,
