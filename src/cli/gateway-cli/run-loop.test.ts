@@ -1401,6 +1401,55 @@ describe("runGatewayLoop", () => {
       await expect(exited).resolves.toBe(0);
     });
   });
+
+  it("catches SIGTERM handler errors, logs them, and falls back to stop (#83131)", async () => {
+    vi.clearAllMocks();
+    consumeGatewayRestartIntentPayloadSync.mockImplementationOnce(() => {
+      throw new Error("dynamic import failed");
+    });
+
+    await withIsolatedSignals(async ({ captureSignal }) => {
+      const { close, runtime, exited } = await createSignaledLoopHarness();
+      const sigterm = captureSignal("SIGTERM");
+
+      sigterm();
+
+      await expect(exited).resolves.toBe(0);
+      expect(gatewayLog.error).toHaveBeenCalledWith(
+        "failed to handle SIGTERM: Error: dynamic import failed",
+      );
+      expect(close).toHaveBeenCalledWith({
+        reason: "gateway stopping",
+        restartExpectedMs: null,
+      });
+      expect(runtime.exit).toHaveBeenCalledWith(0);
+    });
+  });
+
+  it("catches SIGUSR1 handler errors and logs them without crashing (#83131)", async () => {
+    vi.clearAllMocks();
+    consumeGatewayRestartIntentPayloadSync.mockImplementationOnce(() => {
+      throw new Error("sigusr1 lifecycle import failed");
+    });
+
+    await withIsolatedSignals(async ({ captureSignal }) => {
+      const { close, start, exited } = await createSignaledLoopHarness();
+      const sigusr1 = captureSignal("SIGUSR1");
+      const sigterm = captureSignal("SIGTERM");
+
+      sigusr1();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(gatewayLog.error).toHaveBeenCalledWith(
+        "failed to handle SIGUSR1: Error: sigusr1 lifecycle import failed",
+      );
+      expect(close).not.toHaveBeenCalled();
+      expect(start).toHaveBeenCalledTimes(1);
+
+      sigterm();
+      await expect(exited).resolves.toBe(0);
+    });
+  });
 });
 
 describe("gateway discover routing helpers", () => {

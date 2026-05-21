@@ -702,7 +702,10 @@ export async function runGatewayLoop(params: {
         restartIntent?.reason,
         restartIntent ?? undefined,
       );
-    })();
+    })().catch((err: unknown) => {
+      gatewayLog.error(`failed to handle SIGTERM: ${String(err)}`);
+      request("stop", "SIGTERM");
+    });
   };
   const onSigint = () => {
     gatewayLog.info("signal SIGINT received");
@@ -745,7 +748,9 @@ export async function runGatewayLoop(params: {
       const restartReason = peekGatewaySigusr1RestartReason();
       markGatewaySigusr1RestartHandled();
       request("restart", "SIGUSR1", restartReason);
-    })();
+    })().catch((err: unknown) => {
+      gatewayLog.error(`failed to handle SIGUSR1: ${String(err)}`);
+    });
   };
 
   process.on("SIGTERM", onSigterm);
