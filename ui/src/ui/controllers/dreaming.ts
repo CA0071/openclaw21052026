@@ -204,6 +204,7 @@ export type DreamingState = {
   hello: GatewayHelloOk | null;
   configSnapshot: ConfigSnapshot | null;
   applySessionKey: string;
+  selectedAgentId: string | null;
   dreamingStatusLoading: boolean;
   dreamingStatusError: string | null;
   dreamingStatus: DreamingStatus | null;
@@ -317,6 +318,11 @@ function normalizeTrimmedString(value: unknown): string | undefined {
   }
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function buildSelectedAgentPayload(state: DreamingState): { agentId: string } | Record<string, never> {
+  const agentId = normalizeTrimmedString(state.selectedAgentId);
+  return agentId ? { agentId } : {};
 }
 
 function normalizeBoolean(value: unknown, fallback = false): boolean {
@@ -724,7 +730,7 @@ export async function loadDreamingStatus(state: DreamingState): Promise<void> {
   try {
     const payload = await state.client.request<DoctorMemoryStatusPayload>(
       "doctor.memory.status",
-      {},
+      buildSelectedAgentPayload(state),
     );
     state.dreamingStatus = normalizeDreamingStatus(payload?.dreaming);
   } catch (err) {
@@ -743,7 +749,7 @@ export async function loadDreamDiary(state: DreamingState): Promise<void> {
   try {
     const payload = await state.client.request<DoctorMemoryDreamDiaryPayload>(
       "doctor.memory.dreamDiary",
-      {},
+      buildSelectedAgentPayload(state),
     );
     const path = normalizeTrimmedString(payload?.path) ?? DEFAULT_DREAM_DIARY_PATH;
     const found = payload?.found === true;
@@ -843,7 +849,10 @@ async function runDreamDiaryAction(
   state.dreamDiaryActionMessage = null;
   state.dreamDiaryActionArchivePath = null;
   try {
-    const payload = await state.client.request<DoctorMemoryDreamActionPayload>(method, {});
+    const payload = await state.client.request<DoctorMemoryDreamActionPayload>(
+      method,
+      buildSelectedAgentPayload(state),
+    );
     if (options?.reloadDiary !== false) {
       await loadDreamDiary(state);
     }

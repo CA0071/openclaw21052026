@@ -25,6 +25,7 @@ function createState(): { state: DreamingState; request: ReturnType<typeof vi.fn
     hello: null,
     configSnapshot: { hash: "hash-1" },
     applySessionKey: "main",
+    selectedAgentId: null,
     dreamingStatusLoading: false,
     dreamingStatusError: null,
     dreamingStatus: null,
@@ -209,6 +210,23 @@ describe("dreaming controller", () => {
     expect(status?.phases?.deep?.nextRunAtMs).toBe(23456);
     expect(state.dreamingStatusLoading).toBe(false);
     expect(state.dreamingStatusError).toBeNull();
+  });
+
+  it("loads dreaming status for the selected agent", async () => {
+    const { state, request } = createState();
+    state.selectedAgentId = "research-analyst";
+    request.mockResolvedValue({
+      dreaming: {
+        enabled: true,
+        shortTermCount: 1,
+      },
+    });
+
+    await loadDreamingStatus(state);
+
+    expect(request).toHaveBeenCalledWith("doctor.memory.status", {
+      agentId: "research-analyst",
+    });
   });
 
   it("preserves unknown phase state when status omits phase metadata", async () => {
@@ -764,6 +782,22 @@ describe("dreaming controller", () => {
     expect(state.dreamDiaryError).toBeNull();
   });
 
+  it("loads dream diary content for the selected agent", async () => {
+    const { state, request } = createState();
+    state.selectedAgentId = "infra-sre";
+    request.mockResolvedValue({
+      found: true,
+      path: "DREAMS.md",
+      content: "infra dreams",
+    });
+
+    await loadDreamDiary(state);
+
+    expect(request).toHaveBeenCalledWith("doctor.memory.dreamDiary", {
+      agentId: "infra-sre",
+    });
+  });
+
   it("handles missing dream diary without error", async () => {
     const { state, request } = createState();
     request.mockResolvedValue({
@@ -854,6 +888,36 @@ describe("dreaming controller", () => {
     expect(request).toHaveBeenCalledWith("doctor.memory.status", {});
     expect(state.dreamDiaryContent).toBe("backfilled diary");
     expect(state.dreamDiaryActionLoading).toBe(false);
+  });
+
+  it("runs dream diary actions and reloads state for the selected agent", async () => {
+    const { state, request } = createState();
+    state.selectedAgentId = "fishing-bot";
+    request.mockImplementation(async (method: string) => {
+      if (method === "doctor.memory.backfillDreamDiary") {
+        return { action: "backfill", written: 1 };
+      }
+      if (method === "doctor.memory.dreamDiary") {
+        return { found: true, path: "DREAMS.md", content: "fish dreams" };
+      }
+      if (method === "doctor.memory.status") {
+        return { dreaming: null };
+      }
+      return {};
+    });
+
+    const ok = await backfillDreamDiary(state);
+
+    expect(ok).toBe(true);
+    expect(request).toHaveBeenCalledWith("doctor.memory.backfillDreamDiary", {
+      agentId: "fishing-bot",
+    });
+    expect(request).toHaveBeenCalledWith("doctor.memory.dreamDiary", {
+      agentId: "fishing-bot",
+    });
+    expect(request).toHaveBeenCalledWith("doctor.memory.status", {
+      agentId: "fishing-bot",
+    });
   });
 
   it("resets and reloads dream diary state", async () => {

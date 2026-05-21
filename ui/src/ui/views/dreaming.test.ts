@@ -13,6 +13,11 @@ import {
 function buildProps(overrides?: Partial<DreamingProps>): DreamingProps {
   return {
     active: true,
+    selectedAgentId: "main",
+    agentOptions: [
+      { id: "main", label: "main" },
+      { id: "ceo", label: "ceo" },
+    ],
     shortTermCount: 47,
     groundedSignalCount: 9,
     totalSignalCount: 182,
@@ -176,6 +181,7 @@ function buildProps(overrides?: Partial<DreamingProps>): DreamingProps {
       ],
     },
     onRefresh: () => {},
+    onSelectAgent: () => {},
     onRefreshDiary: () => {},
     onRefreshImports: () => {},
     onRefreshMemoryPalace: () => {},
@@ -758,6 +764,63 @@ describe("dreaming view", () => {
 
     setDreamAdvancedWaitingSort("recent");
     setDreamSubTab("scene");
+  });
+
+  it("renders an agent selector and switches agent contexts", () => {
+    const onSelectAgent = vi.fn();
+    const container = renderInto(
+      buildProps({
+        selectedAgentId: "ceo",
+        onSelectAgent,
+      }),
+    );
+
+    const select = container.querySelector(
+      'select[data-dreaming-agent-select="true"]',
+    ) as HTMLSelectElement | null;
+    expect(select).not.toBeNull();
+    expect(select?.value).toBe("ceo");
+
+    select!.value = "main";
+    select!.dispatchEvent(new Event("change"));
+    expect(onSelectAgent).toHaveBeenCalledWith("main");
+  });
+
+  it("keeps the selected agent when options reorder after switching contexts", () => {
+    const container = document.createElement("div");
+    render(
+      renderDreaming(
+        buildProps({
+          selectedAgentId: "research",
+          agentOptions: [
+            { id: "research", label: "Research Agent" },
+            { id: "ops", label: "Ops Agent" },
+          ],
+        }),
+      ),
+      container,
+    );
+
+    const select = container.querySelector(
+      'select[data-dreaming-agent-select="true"]',
+    ) as HTMLSelectElement | null;
+    expect(select?.value).toBe("research");
+
+    select!.value = "ops";
+    render(
+      renderDreaming(
+        buildProps({
+          selectedAgentId: "ops",
+          agentOptions: [
+            { id: "ops", label: "Ops Agent" },
+            { id: "research", label: "Research Agent" },
+          ],
+        }),
+      ),
+      container,
+    );
+
+    expect(select?.value).toBe("ops");
   });
 
   // Toggle lives in the page header (app-render.ts), not inside the dreaming view.
