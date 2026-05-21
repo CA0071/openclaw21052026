@@ -57,9 +57,9 @@ async function loadCronSubagentRegistryRuntime() {
 }
 
 // Only the `cron` tool is granted as an owner-only runtime allowlist entry
-// in isolated cron runs.  `gateway` and `nodes` are control-plane tools and
-// must not be auto-granted to unattended runs; the owner can use an embedded
-// cron runtime or interactive session for those.
+// in isolated cron runs.  `gateway` is a control-plane tool and `nodes` is
+// exec-capable; neither should be auto-granted to unattended runs.  The owner
+// can use an embedded cron runtime or interactive session for those.
 const CRON_SAFE_OWNER_ONLY_TOOLS: ReadonlySet<string> = new Set(["cron"]);
 
 export function resolveCronOwnerOnlyToolAllowlist(
