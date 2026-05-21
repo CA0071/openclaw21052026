@@ -1427,6 +1427,56 @@ describe("dispatchPreparedSlackMessage preview fallback", () => {
     expect(deliverRepliesMock).not.toHaveBeenCalled();
   });
 
+  it("suppresses reasoning payloads in non-streaming delivery path", async () => {
+    mockedNativeStreaming = false;
+    mockedDispatchSequence = [
+      { kind: "block", payload: { text: "Reasoning:\n_hidden_", isReasoning: true } },
+      { kind: "final", payload: { text: FINAL_REPLY_TEXT } },
+    ];
+
+    await dispatchPreparedSlackMessage(createPreparedSlackMessage());
+
+    expect(deliverRepliesMock).toHaveBeenCalledTimes(1);
+    expectDeliverReplyCall(0, FINAL_REPLY_TEXT);
+  });
+
+  it("suppresses reasoning payloads in non-streaming delivery when mixed with tool payloads", async () => {
+    mockedNativeStreaming = false;
+    mockedDispatchSequence = [
+      { kind: "tool", payload: { text: "tool result" } },
+      { kind: "block", payload: { text: "Let me think about this...", isReasoning: true } },
+      { kind: "block", payload: { text: "I need to consider...", isReasoning: true } },
+      { kind: "final", payload: { text: FINAL_REPLY_TEXT } },
+    ];
+
+    await dispatchPreparedSlackMessage(createPreparedSlackMessage());
+
+    expect(deliverRepliesMock).toHaveBeenCalledTimes(2);
+    expectDeliverReplyCall(0, "tool result");
+    expectDeliverReplyCall(1, FINAL_REPLY_TEXT);
+  });
+
+  it("suppresses reasoning payloads via deliverNormally fallback from streaming errors", async () => {
+    mockedNativeStreaming = true;
+    mockedDispatchSequence = [
+      { kind: "block", payload: { text: "Let me analyze...", isReasoning: true } },
+      { kind: "final", payload: { text: FINAL_REPLY_TEXT } },
+    ];
+    startSlackStreamMock.mockRejectedValueOnce(new Error("stream setup failed"));
+
+    await dispatchPreparedSlackMessage(createPreparedSlackMessage());
+
+    // Reasoning payload must not appear in any deliverReplies call
+    for (const call of deliverRepliesMock.mock.calls) {
+      const params = (call as unknown[])[0] as {
+        replies: Array<{ text?: string; isReasoning?: boolean }>;
+      };
+      for (const reply of params.replies) {
+        expect(reply.isReasoning).not.toBe(true);
+      }
+    }
+  });
+
   it("keeps same-content tool and final payloads distinct after preview fallback", async () => {
     mockedDispatchSequence = [
       { kind: "tool", payload: { text: SAME_TEXT } },
