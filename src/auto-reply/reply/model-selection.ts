@@ -361,14 +361,20 @@ export async function createModelSelectionState(params: {
     source: ThinkingCatalogSource,
   ): ThinkingCatalogEntryWithSource[] =>
     catalog.map((entry) => {
-      const configuredEntry = configuredThinkingEntriesByKey.get(modelKey(entry.provider, entry.id));
+      const configuredEntry = configuredThinkingEntriesByKey.get(
+        modelKey(entry.provider, entry.id),
+      );
       if (configuredEntry) {
+        const reasoningSource =
+          configuredEntry.reasoning === undefined
+            ? ((entry as ThinkingCatalogEntryWithSource).source ?? source)
+            : "configured";
         return {
           ...entry,
           ...Object.fromEntries(
             Object.entries(configuredEntry).filter(([, value]) => value !== undefined),
           ),
-          source: "configured",
+          source: reasoningSource,
         };
       }
       return {
