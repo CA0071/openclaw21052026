@@ -934,7 +934,6 @@ Successfully processed 1 files`;
       // then the diacritic-stripped form still matches TRUSTED_BASE_ASCII.
       expectTrustedOnly([aclEntry({ principal: "NT-AUTORITÄT\\SÝSTEM" })]);
     });
-
     it("French Windows full scenario: user + Système only → no untrusted", () => {
       const entries: WindowsAclEntry[] = [
         aclEntry({ principal: "MYPC\\Pierre" }),

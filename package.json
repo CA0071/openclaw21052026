@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.5.19",
+  "version": "2026.5.20",
   "description": "Multi-channel AI gateway with extensible messaging integrations",
   "keywords": [],
   "homepage": "https://github.com/openclaw/openclaw#readme",
@@ -992,6 +992,10 @@
       "types": "./dist/plugin-sdk/realtime-transcription.d.ts",
       "default": "./dist/plugin-sdk/realtime-transcription.js"
     },
+    "./plugin-sdk/realtime-bootstrap-context": {
+      "types": "./dist/plugin-sdk/realtime-bootstrap-context.d.ts",
+      "default": "./dist/plugin-sdk/realtime-bootstrap-context.js"
+    },
     "./plugin-sdk/realtime-voice": {
       "types": "./dist/plugin-sdk/realtime-voice.d.ts",
       "default": "./dist/plugin-sdk/realtime-voice.js"
@@ -1776,7 +1780,7 @@
     "@lydell/node-pty": "1.2.0-beta.12",
     "@modelcontextprotocol/sdk": "1.29.0",
     "@mozilla/readability": "0.6.0",
-    "@openclaw/fs-safe": "0.2.6",
+    "@openclaw/fs-safe": "0.2.7",
     "@openclaw/proxyline": "0.3.3",
     "ajv": "8.20.0",
     "chalk": "5.6.2",
