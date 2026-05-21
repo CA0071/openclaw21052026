@@ -20,6 +20,7 @@ export type AcpTurnStreamOutcome = {
 async function consumeAcpTurnEvents(params: {
   events: AsyncIterable<AcpRuntimeEvent>;
   eventGate: AcpTurnEventGate;
+  isStale?: () => boolean;
   onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void;
   onOutputEvent?: (
     event: Extract<AcpRuntimeEvent, { type: "text_delta" | "tool_call" }>,
@@ -31,6 +32,9 @@ async function consumeAcpTurnEvents(params: {
 
   for await (const event of params.events) {
     if (!params.eventGate.open) {
+      continue;
+    }
+    if (params.isStale?.()) {
       continue;
     }
     if (event.type === "done") {
@@ -47,7 +51,7 @@ async function consumeAcpTurnEvents(params: {
     await params.onEvent?.(event);
   }
 
-  if (params.eventGate.open && streamError) {
+  if (params.eventGate.open && !params.isStale?.() && streamError) {
     throw streamError;
   }
 

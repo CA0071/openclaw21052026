@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { resolveRuntimeConfigCacheKey } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -71,8 +72,13 @@ import {
   resolveAcpSessionResolutionError,
   resolveMissingMetaError,
   resolveRuntimeIdleTtlMs,
+  resolveSessionLaneTaskTimeoutMs,
 } from "./manager.utils.js";
-import { CachedRuntimeState, RuntimeCache } from "./runtime-cache.js";
+import {
+  type CachedRuntimeState,
+  type ClosingRuntimeCacheEntry,
+  RuntimeCache,
+} from "./runtime-cache.js";
 import {
   inferRuntimeOptionPatchFromConfigOption,
   mergeRuntimeOptions,
@@ -85,11 +91,12 @@ import {
   validateRuntimeModeInput,
   validateRuntimeOptionPatch,
 } from "./runtime-options.js";
-import { SessionActorQueue } from "./session-actor-queue.js";
+import { SessionActorQueue, SessionActorQueueTimeoutError } from "./session-actor-queue.js";
 
 const ACP_TURN_TIMEOUT_GRACE_MS = 1_000;
 const ACP_TURN_TIMEOUT_CLEANUP_GRACE_MS = 2_000;
 const ACP_TURN_TIMEOUT_REASON = "turn-timeout";
+const ACP_SESSION_LANE_TIMEOUT_REASON = "session-lane-timeout";
 const ACP_BACKGROUND_TASK_TEXT_MAX_LENGTH = 160;
 const ACP_BACKGROUND_TASK_PROGRESS_MAX_LENGTH = 240;
 
@@ -161,8 +168,15 @@ type BackgroundTaskContext = {
   task: string;
 };
 
+type SessionActorOperationFence = {
+  actorKey: string;
+  stale: boolean;
+  signal: AbortSignal;
+};
+
 export class AcpSessionManager {
   private readonly actorQueue = new SessionActorQueue();
+  private readonly sessionActorOperationScope = new AsyncLocalStorage<SessionActorOperationFence>();
   private readonly runtimeCache = new RuntimeCache();
   private readonly activeTurnBySession = new Map<string, ActiveTurnState>();
   private readonly turnLatencyStats: TurnLatencyStats = {
@@ -265,28 +279,34 @@ export class AcpSessionManager {
 
       checked += 1;
       try {
-        const becameResolved = await this.withSessionActor(session.sessionKey, async () => {
-          const resolution = this.resolveSession({
-            cfg: params.cfg,
-            sessionKey: session.sessionKey,
-          });
-          if (resolution.kind !== "ready") {
-            return false;
-          }
-          const { runtime, handle, meta } = await this.ensureRuntimeHandle({
-            cfg: params.cfg,
-            sessionKey: session.sessionKey,
-            meta: resolution.meta,
-          });
-          const reconciled = await this.reconcileRuntimeSessionIdentifiers({
-            cfg: params.cfg,
-            sessionKey: session.sessionKey,
-            runtime,
-            handle,
-            meta,
-            failOnStatusError: false,
-          });
-          return !isSessionIdentityPending(resolveSessionIdentityFromMeta(reconciled.meta));
+        const becameResolved = await this.withSessionActor({
+          cfg: params.cfg,
+          sessionKey: session.sessionKey,
+          op: async (signal) => {
+            const resolution = this.resolveSession({
+              cfg: params.cfg,
+              sessionKey: session.sessionKey,
+            });
+            if (resolution.kind !== "ready") {
+              return false;
+            }
+            const { runtime, handle, meta } = await this.ensureRuntimeHandle({
+              cfg: params.cfg,
+              sessionKey: session.sessionKey,
+              meta: resolution.meta,
+              signal,
+            });
+            const reconciled = await this.reconcileRuntimeSessionIdentifiers({
+              cfg: params.cfg,
+              sessionKey: session.sessionKey,
+              runtime,
+              handle,
+              meta,
+              failOnStatusError: false,
+              signal,
+            });
+            return !isSessionIdentityPending(resolveSessionIdentityFromMeta(reconciled.meta));
+          },
         });
         if (becameResolved) {
           resolved += 1;
@@ -316,122 +336,129 @@ export class AcpSessionManager {
     }
     const agent = normalizeAgentId(input.agent);
     await this.evictIdleRuntimeHandles({ cfg: input.cfg });
-    return await this.withSessionActor(sessionKey, async () => {
-      const backend = this.deps.requireRuntimeBackend(input.backendId || input.cfg.acp?.backend);
-      const runtime = backend.runtime;
-      const initialRuntimeOptions = validateRuntimeOptionPatch({
-        ...input.runtimeOptions,
-        ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
-      });
-      const requestedCwd = initialRuntimeOptions.cwd;
-      const requestedModel = initialRuntimeOptions.model;
-      const requestedThinking = initialRuntimeOptions.thinking;
-      this.enforceConcurrentSessionLimit({
-        cfg: input.cfg,
-        sessionKey,
-      });
-      const handle = await withAcpRuntimeErrorBoundary({
-        run: async () =>
-          await runtime.ensureSession({
-            sessionKey,
-            agent,
-            mode: input.mode,
-            resumeSessionId: input.resumeSessionId,
-            ...(requestedModel ? { model: requestedModel } : {}),
-            ...(requestedThinking ? { thinking: requestedThinking } : {}),
-            cwd: requestedCwd,
-          }),
-        fallbackCode: "ACP_SESSION_INIT_FAILED",
-        fallbackMessage: "Could not initialize ACP session runtime.",
-      });
-      const effectiveCwd = normalizeText(handle.cwd) ?? requestedCwd;
-      const effectiveRuntimeOptions = normalizeRuntimeOptions({
-        ...initialRuntimeOptions,
-        ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
-      });
-
-      const identityNow = Date.now();
-      const initializedIdentity =
-        mergeSessionIdentity({
-          current: undefined,
-          incoming: createIdentityFromEnsure({
-            handle,
-            now: identityNow,
-          }),
-          now: identityNow,
-        }) ??
-        ({
-          state: "pending",
-          source: "ensure",
-          lastUpdatedAt: identityNow,
-        } as const);
-      const meta: SessionAcpMeta = {
-        backend: handle.backend || backend.id,
-        agent,
-        runtimeSessionName: handle.runtimeSessionName,
-        identity: initializedIdentity,
-        mode: input.mode,
-        ...(Object.keys(effectiveRuntimeOptions).length > 0
-          ? { runtimeOptions: effectiveRuntimeOptions }
-          : {}),
-        cwd: effectiveCwd,
-        state: "idle",
-        lastActivityAt: Date.now(),
-      };
-
-      let persisted: SessionEntry | null = null;
-      try {
-        persisted = await this.writeSessionMeta({
+    return await this.withSessionActor({
+      cfg: input.cfg,
+      sessionKey,
+      signal: input.signal,
+      timeoutCode: "ACP_SESSION_INIT_FAILED",
+      op: async (signal) => {
+        const backend = this.deps.requireRuntimeBackend(input.backendId || input.cfg.acp?.backend);
+        const runtime = backend.runtime;
+        const initialRuntimeOptions = validateRuntimeOptionPatch({
+          ...input.runtimeOptions,
+          ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+        });
+        const requestedCwd = initialRuntimeOptions.cwd;
+        const requestedModel = initialRuntimeOptions.model;
+        const requestedThinking = initialRuntimeOptions.thinking;
+        this.enforceConcurrentSessionLimit({
           cfg: input.cfg,
           sessionKey,
-          mutate: () => meta,
-          failOnError: true,
         });
-      } catch (error) {
-        await runtime
-          .close({
-            handle,
-            reason: "init-meta-failed",
-          })
-          .catch((closeError) => {
-            logVerbose(
-              `acp-manager: cleanup close failed after metadata write error for ${sessionKey}: ${String(closeError)}`,
-            );
-          });
-        throw error;
-      }
+        const handle = await withAcpRuntimeErrorBoundary({
+          run: async () =>
+            await runtime.ensureSession({
+              sessionKey,
+              agent,
+              mode: input.mode,
+              resumeSessionId: input.resumeSessionId,
+              ...(requestedModel ? { model: requestedModel } : {}),
+              ...(requestedThinking ? { thinking: requestedThinking } : {}),
+              cwd: requestedCwd,
+              signal,
+            }),
+          fallbackCode: "ACP_SESSION_INIT_FAILED",
+          fallbackMessage: "Could not initialize ACP session runtime.",
+        });
+        const effectiveCwd = normalizeText(handle.cwd) ?? requestedCwd;
+        const effectiveRuntimeOptions = normalizeRuntimeOptions({
+          ...initialRuntimeOptions,
+          ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+        });
 
-      if (!persisted?.acp) {
-        await runtime
-          .close({
-            handle,
-            reason: "init-meta-failed",
-          })
-          .catch((closeError) => {
-            logVerbose(
-              `acp-manager: cleanup close failed after metadata write error for ${sessionKey}: ${String(closeError)}`,
-            );
+        const identityNow = Date.now();
+        const initializedIdentity =
+          mergeSessionIdentity({
+            current: undefined,
+            incoming: createIdentityFromEnsure({
+              handle,
+              now: identityNow,
+            }),
+            now: identityNow,
+          }) ??
+          ({
+            state: "pending",
+            source: "ensure",
+            lastUpdatedAt: identityNow,
+          } as const);
+        const meta: SessionAcpMeta = {
+          backend: handle.backend || backend.id,
+          agent,
+          runtimeSessionName: handle.runtimeSessionName,
+          identity: initializedIdentity,
+          mode: input.mode,
+          ...(Object.keys(effectiveRuntimeOptions).length > 0
+            ? { runtimeOptions: effectiveRuntimeOptions }
+            : {}),
+          cwd: effectiveCwd,
+          state: "idle",
+          lastActivityAt: Date.now(),
+        };
+        let persisted: SessionEntry | null = null;
+        try {
+          persisted = await this.writeSessionMeta({
+            cfg: input.cfg,
+            sessionKey,
+            mutate: () => meta,
+            failOnError: true,
           });
+        } catch (error) {
+          await runtime
+            .close({
+              handle,
+              reason: "init-meta-failed",
+              ...(signal.aborted ? {} : { signal }),
+            })
+            .catch((closeError) => {
+              logVerbose(
+                `acp-manager: cleanup close failed after metadata write error for ${sessionKey}: ${String(closeError)}`,
+              );
+            });
+          throw error;
+        }
 
-        throw new AcpRuntimeError(
-          "ACP_SESSION_INIT_FAILED",
-          `Could not persist ACP metadata for ${sessionKey}.`,
-        );
-      }
-      this.setCachedRuntimeState(sessionKey, {
-        runtime,
-        handle,
-        backend: handle.backend || backend.id,
-        agent,
-        mode: input.mode,
-        cwd: effectiveCwd,
-        configSignature: resolveRuntimeConfigCacheKey(input.cfg),
-      });
-      return {
-        runtime,
-        handle,
-        meta,
-      };
+        if (!persisted?.acp) {
+          await runtime
+            .close({
+              handle,
+              reason: "init-meta-failed",
+            })
+            .catch((closeError) => {
+              logVerbose(
+                `acp-manager: cleanup close failed after metadata write error for ${sessionKey}: ${String(closeError)}`,
+              );
+            });
+
+          throw new AcpRuntimeError(
+            "ACP_SESSION_INIT_FAILED",
+            `Could not persist ACP metadata for ${sessionKey}.`,
+          );
+        }
+        this.setCachedRuntimeState(sessionKey, {
+          runtime,
+          handle,
+          backend: handle.backend || backend.id,
+          agent,
+          mode: input.mode,
+          cwd: effectiveCwd,
+          configSignature: resolveRuntimeConfigCacheKey(input.cfg),
+        });
+        return {
+          runtime,
+          handle,
+          meta,
+        };
+      },
     });
   }
 
@@ -446,10 +473,12 @@ export class AcpSessionManager {
     }
     this.throwIfAborted(params.signal);
     await this.evictIdleRuntimeHandles({ cfg: params.cfg });
-    return await this.withSessionActor(
+    return await this.withSessionActor({
+      cfg: params.cfg,
       sessionKey,
-      async () => {
-        this.throwIfAborted(params.signal);
+      signal: params.signal,
+      op: async (signal) => {
+        this.throwIfAborted(signal);
         const resolution = this.resolveSession({
           cfg: params.cfg,
           sessionKey,
@@ -463,6 +492,7 @@ export class AcpSessionManager {
           cfg: params.cfg,
           sessionKey,
           meta: resolvedMeta,
+          signal,
         });
         let handle = ensuredHandle;
         let meta = ensuredMeta;
@@ -471,12 +501,12 @@ export class AcpSessionManager {
         if (runtime.getStatus) {
           runtimeStatus = await withAcpRuntimeErrorBoundary({
             run: async () => {
-              this.throwIfAborted(params.signal);
+              this.throwIfAborted(signal);
               const status = await runtime.getStatus!({
                 handle,
-                ...(params.signal ? { signal: params.signal } : {}),
+                signal,
               });
-              this.throwIfAborted(params.signal);
+              this.throwIfAborted(signal);
               return status;
             },
             fallbackCode: "ACP_TURN_FAILED",
@@ -491,6 +521,7 @@ export class AcpSessionManager {
           meta,
           runtimeStatus,
           failOnStatusError: true,
+          signal,
         }));
         const identity = resolveSessionIdentityFromMeta(meta);
         return {
@@ -507,8 +538,7 @@ export class AcpSessionManager {
           lastError: meta.lastError,
         };
       },
-      params.signal,
-    );
+    });
   }
 
   async setSessionRuntimeMode(params: {
@@ -523,45 +553,50 @@ export class AcpSessionManager {
     const runtimeMode = validateRuntimeModeInput(params.runtimeMode);
 
     await this.evictIdleRuntimeHandles({ cfg: params.cfg });
-    return await this.withSessionActor(sessionKey, async () => {
-      const resolution = this.resolveSession({
-        cfg: params.cfg,
-        sessionKey,
-      });
-      const resolvedMeta = requireReadySessionMeta(resolution);
-      const { runtime, handle, meta } = await this.ensureRuntimeHandle({
-        cfg: params.cfg,
-        sessionKey,
-        meta: resolvedMeta,
-      });
-      const capabilities = await this.resolveRuntimeCapabilities({ runtime, handle });
-      if (!capabilities.controls.includes("session/set_mode") || !runtime.setMode) {
-        throw createUnsupportedControlError({
-          backend: handle.backend || meta.backend,
-          control: "session/set_mode",
+    return await this.withSessionActor({
+      cfg: params.cfg,
+      sessionKey,
+      op: async (signal) => {
+        const resolution = this.resolveSession({
+          cfg: params.cfg,
+          sessionKey,
         });
-      }
+        const resolvedMeta = requireReadySessionMeta(resolution);
+        const { runtime, handle, meta } = await this.ensureRuntimeHandle({
+          cfg: params.cfg,
+          sessionKey,
+          meta: resolvedMeta,
+          signal,
+        });
+        const capabilities = await this.resolveRuntimeCapabilities({ runtime, handle });
+        if (!capabilities.controls.includes("session/set_mode") || !runtime.setMode) {
+          throw createUnsupportedControlError({
+            backend: handle.backend || meta.backend,
+            control: "session/set_mode",
+          });
+        }
 
-      await withAcpRuntimeErrorBoundary({
-        run: async () =>
-          await runtime.setMode!({
-            handle,
-            mode: runtimeMode,
-          }),
-        fallbackCode: "ACP_TURN_FAILED",
-        fallbackMessage: "Could not update ACP runtime mode.",
-      });
+        await withAcpRuntimeErrorBoundary({
+          run: async () =>
+            await runtime.setMode!({
+              handle,
+              mode: runtimeMode,
+            }),
+          fallbackCode: "ACP_TURN_FAILED",
+          fallbackMessage: "Could not update ACP runtime mode.",
+        });
 
-      const nextOptions = mergeRuntimeOptions({
-        current: resolveRuntimeOptionsFromMeta(meta),
-        patch: { runtimeMode },
-      });
-      await this.persistRuntimeOptions({
-        cfg: params.cfg,
-        sessionKey,
-        options: nextOptions,
-      });
-      return nextOptions;
+        const nextOptions = mergeRuntimeOptions({
+          current: resolveRuntimeOptionsFromMeta(meta),
+          patch: { runtimeMode },
+        });
+        await this.persistRuntimeOptions({
+          cfg: params.cfg,
+          sessionKey,
+          options: nextOptions,
+        });
+        return nextOptions;
+      },
     });
   }
 
@@ -580,70 +615,76 @@ export class AcpSessionManager {
     const value = normalizedOption.value;
 
     await this.evictIdleRuntimeHandles({ cfg: params.cfg });
-    return await this.withSessionActor(sessionKey, async () => {
-      const resolution = this.resolveSession({
-        cfg: params.cfg,
-        sessionKey,
-      });
-      const resolvedMeta = requireReadySessionMeta(resolution);
-      const { runtime, handle, meta } = await this.ensureRuntimeHandle({
-        cfg: params.cfg,
-        sessionKey,
-        meta: resolvedMeta,
-      });
-      const inferredPatch = inferRuntimeOptionPatchFromConfigOption(key, value);
-      const capabilities = await this.resolveRuntimeCapabilities({
-        runtime,
-        handle,
-        includeStatusConfigOptionKeys: true,
-      });
-      if (
-        !capabilities.controls.includes("session/set_config_option") ||
-        !runtime.setConfigOption
-      ) {
-        throw createUnsupportedControlError({
-          backend: handle.backend || meta.backend,
-          control: "session/set_config_option",
+    return await this.withSessionActor({
+      cfg: params.cfg,
+      sessionKey,
+      op: async (signal) => {
+        const resolution = this.resolveSession({
+          cfg: params.cfg,
+          sessionKey,
         });
-      }
+        const resolvedMeta = requireReadySessionMeta(resolution);
+        const { runtime, handle, meta } = await this.ensureRuntimeHandle({
+          cfg: params.cfg,
+          sessionKey,
+          meta: resolvedMeta,
+          signal,
+        });
+        const inferredPatch = inferRuntimeOptionPatchFromConfigOption(key, value);
+        const capabilities = await this.resolveRuntimeCapabilities({
+          runtime,
+          handle,
+          includeStatusConfigOptionKeys: true,
+          signal,
+        });
+        if (
+          !capabilities.controls.includes("session/set_config_option") ||
+          !runtime.setConfigOption
+        ) {
+          throw createUnsupportedControlError({
+            backend: handle.backend || meta.backend,
+            control: "session/set_config_option",
+          });
+        }
 
-      const advertisedKeys = new Set(
-        (capabilities.configOptionKeys ?? [])
-          .map((entry) => normalizeLowercaseStringOrEmpty(entry))
-          .filter(Boolean),
-      );
-      const wireKey = resolveRuntimeConfigOptionKey(key, capabilities.configOptionKeys);
-      if (
-        advertisedKeys.size > 0 &&
-        !advertisedKeys.has(normalizeLowercaseStringOrEmpty(wireKey))
-      ) {
-        throw new AcpRuntimeError(
-          "ACP_BACKEND_UNSUPPORTED_CONTROL",
-          `ACP backend "${handle.backend || meta.backend}" does not accept config key "${wireKey}".`,
+        const advertisedKeys = new Set(
+          (capabilities.configOptionKeys ?? [])
+            .map((entry) => normalizeLowercaseStringOrEmpty(entry))
+            .filter(Boolean),
         );
-      }
+        const wireKey = resolveRuntimeConfigOptionKey(key, capabilities.configOptionKeys);
+        if (
+          advertisedKeys.size > 0 &&
+          !advertisedKeys.has(normalizeLowercaseStringOrEmpty(wireKey))
+        ) {
+          throw new AcpRuntimeError(
+            "ACP_BACKEND_UNSUPPORTED_CONTROL",
+            `ACP backend "${handle.backend || meta.backend}" does not accept config key "${wireKey}".`,
+          );
+        }
 
-      await withAcpRuntimeErrorBoundary({
-        run: async () =>
-          await runtime.setConfigOption!({
-            handle,
-            key: wireKey,
-            value,
-          }),
-        fallbackCode: "ACP_TURN_FAILED",
-        fallbackMessage: "Could not update ACP runtime config option.",
-      });
+        await withAcpRuntimeErrorBoundary({
+          run: async () =>
+            await runtime.setConfigOption!({
+              handle,
+              key: wireKey,
+              value,
+            }),
+          fallbackCode: "ACP_TURN_FAILED",
+          fallbackMessage: "Could not update ACP runtime config option.",
+        });
 
-      const nextOptions = mergeRuntimeOptions({
-        current: resolveRuntimeOptionsFromMeta(meta),
-        patch: inferredPatch,
-      });
-      await this.persistRuntimeOptions({
-        cfg: params.cfg,
-        sessionKey,
-        options: nextOptions,
-      });
-      return nextOptions;
+        const nextOptions = mergeRuntimeOptions({
+          current: resolveRuntimeOptionsFromMeta(meta),
+          patch: inferredPatch,
+        });
+        await this.persistRuntimeOptions({
+          cfg: params.cfg,
+          sessionKey,
+          options: nextOptions,
+        });
+        return nextOptions;
+      },
     });
   }
 
@@ -659,22 +700,26 @@ export class AcpSessionManager {
     }
 
     await this.evictIdleRuntimeHandles({ cfg: params.cfg });
-    return await this.withSessionActor(sessionKey, async () => {
-      const resolution = this.resolveSession({
-        cfg: params.cfg,
-        sessionKey,
-      });
-      const resolvedMeta = requireReadySessionMeta(resolution);
-      const nextOptions = mergeRuntimeOptions({
-        current: resolveRuntimeOptionsFromMeta(resolvedMeta),
-        patch: validatedPatch,
-      });
-      await this.persistRuntimeOptions({
-        cfg: params.cfg,
-        sessionKey,
-        options: nextOptions,
-      });
-      return nextOptions;
+    return await this.withSessionActor({
+      cfg: params.cfg,
+      sessionKey,
+      op: async () => {
+        const resolution = this.resolveSession({
+          cfg: params.cfg,
+          sessionKey,
+        });
+        const resolvedMeta = requireReadySessionMeta(resolution);
+        const nextOptions = mergeRuntimeOptions({
+          current: resolveRuntimeOptionsFromMeta(resolvedMeta),
+          patch: validatedPatch,
+        });
+        await this.persistRuntimeOptions({
+          cfg: params.cfg,
+          sessionKey,
+          options: nextOptions,
+        });
+        return nextOptions;
+      },
     });
   }
 
@@ -687,33 +732,40 @@ export class AcpSessionManager {
       throw new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "ACP session key is required.");
     }
     await this.evictIdleRuntimeHandles({ cfg: params.cfg });
-    return await this.withSessionActor(sessionKey, async () => {
-      const resolution = this.resolveSession({
-        cfg: params.cfg,
-        sessionKey,
-      });
-      const resolvedMeta = requireReadySessionMeta(resolution);
-      const { runtime, handle } = await this.ensureRuntimeHandle({
-        cfg: params.cfg,
-        sessionKey,
-        meta: resolvedMeta,
-      });
-      await withAcpRuntimeErrorBoundary({
-        run: async () =>
-          await runtime.close({
-            handle,
-            reason: "reset-runtime-options",
-          }),
-        fallbackCode: "ACP_TURN_FAILED",
-        fallbackMessage: "Could not reset ACP runtime options.",
-      });
-      this.clearCachedRuntimeState(sessionKey);
-      await this.persistRuntimeOptions({
-        cfg: params.cfg,
-        sessionKey,
-        options: {},
-      });
-      return {};
+    return await this.withSessionActor({
+      cfg: params.cfg,
+      sessionKey,
+      op: async (signal) => {
+        const resolution = this.resolveSession({
+          cfg: params.cfg,
+          sessionKey,
+        });
+        const resolvedMeta = requireReadySessionMeta(resolution);
+        const { runtime, handle } = await this.ensureRuntimeHandle({
+          cfg: params.cfg,
+          sessionKey,
+          meta: resolvedMeta,
+          signal,
+        });
+        await withAcpRuntimeErrorBoundary({
+          run: async () =>
+            await this.closeRuntimeHandle({
+              sessionKey,
+              runtime,
+              handle,
+              reason: "reset-runtime-options",
+              signal,
+            }),
+          fallbackCode: "ACP_TURN_FAILED",
+          fallbackMessage: "Could not reset ACP runtime options.",
+        });
+        await this.persistRuntimeOptions({
+          cfg: params.cfg,
+          sessionKey,
+          options: {},
+        });
+        return {};
+      },
     });
   }
 
@@ -726,9 +778,11 @@ export class AcpSessionManager {
       throw new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "ACP session key is required.");
     }
     await this.evictIdleRuntimeHandles({ cfg: input.cfg });
-    await this.withSessionActor(
+    await this.withSessionActor({
+      cfg: input.cfg,
       sessionKey,
-      async () => {
+      signal: input.signal,
+      op: async (signal) => {
         const turnStartedAt = Date.now();
         const actorKey = normalizeActorKey(sessionKey);
         const taskContext =
@@ -779,13 +833,13 @@ export class AcpSessionManager {
           );
         const recordBackendFailure = async (error: AcpRuntimeError) => {
           const failedBackends = backendAttempts
-            .map((attempt) => `${attempt.backend}: ${attempt.error}`)
+            .map((attempt) => attempt.backend + ": " + attempt.error)
             .join(" | ");
           const errorToRecord =
             backendAttempts.length > 1
               ? new AcpRuntimeError(
                   error.code,
-                  `All ACP backends failed (${backendAttempts.length}): ${failedBackends}`,
+                  "All ACP backends failed (" + backendAttempts.length + "): " + failedBackends,
                 )
               : error;
           this.recordTurnCompletion({
@@ -820,11 +874,15 @@ export class AcpSessionManager {
             await this.closeCachedRuntimeState({
               sessionKey,
               reason: "backend-failover",
+              signal,
             });
             logVerbose(
-              `acp-manager: switching backend for ${sessionKey} from ${describeBackendCandidate(
-                candidateBackends[backendIdx - 1],
-              )} to ${describeBackendCandidate(currentBackend)}`,
+              "acp-manager: switching backend for " +
+                sessionKey +
+                " from " +
+                describeBackendCandidate(candidateBackends[backendIdx - 1]) +
+                " to " +
+                describeBackendCandidate(currentBackend),
             );
           }
 
@@ -855,6 +913,7 @@ export class AcpSessionManager {
                 cfg: input.cfg,
                 sessionKey,
                 meta: metaWithBackend,
+                signal,
               });
               runtime = ensured.runtime;
               handle = ensured.handle;
@@ -877,10 +936,10 @@ export class AcpSessionManager {
               onCallerAbort = () => {
                 internalAbortController?.abort();
               };
-              if (input.signal?.aborted) {
+              if (signal.aborted) {
                 internalAbortController.abort();
-              } else if (input.signal) {
-                input.signal.addEventListener("abort", onCallerAbort, { once: true });
+              } else {
+                signal.addEventListener("abort", onCallerAbort, { once: true });
               }
 
               activeTurn = {
@@ -892,8 +951,8 @@ export class AcpSessionManager {
               activeTurnStarted = true;
 
               const combinedSignal =
-                input.signal && typeof AbortSignal.any === "function"
-                  ? AbortSignal.any([input.signal, internalAbortController.signal])
+                typeof AbortSignal.any === "function"
+                  ? AbortSignal.any([signal, internalAbortController.signal])
                   : internalAbortController.signal;
               const eventGate = { open: true };
               await input.onLifecycle?.({
@@ -911,6 +970,7 @@ export class AcpSessionManager {
                   signal: combinedSignal,
                 },
                 eventGate,
+                isStale: () => this.isStaleActorOperation(actorKey),
                 onOutputEvent: (event) => {
                   sawTurnOutput = true;
                   if (event.type === "text_delta" && event.stream !== "thought" && event.text) {
@@ -952,6 +1012,9 @@ export class AcpSessionManager {
                   });
                 },
               });
+              if (this.isStaleActorOperation(actorKey)) {
+                return;
+              }
               if (!turnOutcome.sawTerminalEvent) {
                 throw new AcpRuntimeError(
                   "ACP_TURN_FAILED",
@@ -989,6 +1052,9 @@ export class AcpSessionManager {
                   ? "ACP turn failed before completion."
                   : "Could not initialize ACP session runtime.",
               });
+              if (this.isStaleActorOperation(actorKey)) {
+                return;
+              }
               retryFreshHandle = await this.prepareFreshHandleRetry({
                 attempt,
                 cfg: input.cfg,
@@ -1017,13 +1083,20 @@ export class AcpSessionManager {
               }
               break;
             } finally {
-              if (input.signal && onCallerAbort) {
-                input.signal.removeEventListener("abort", onCallerAbort);
+              if (onCallerAbort) {
+                signal.removeEventListener("abort", onCallerAbort);
               }
               if (activeTurn && this.activeTurnBySession.get(actorKey) === activeTurn) {
                 this.activeTurnBySession.delete(actorKey);
               }
-              if (!retryFreshHandle && !skipPostTurnCleanup && runtime && handle && meta) {
+              if (
+                !retryFreshHandle &&
+                !skipPostTurnCleanup &&
+                !this.isStaleActorOperation(actorKey) &&
+                runtime &&
+                handle &&
+                meta
+              ) {
                 ({ handle, meta } = await this.reconcileRuntimeSessionIdentifiers({
                   cfg: input.cfg,
                   sessionKey,
@@ -1031,27 +1104,33 @@ export class AcpSessionManager {
                   handle,
                   meta,
                   failOnStatusError: false,
+                  signal,
                 }));
               }
               if (
                 !retryFreshHandle &&
                 !skipPostTurnCleanup &&
+                !this.isStaleActorOperation(actorKey) &&
                 runtime &&
                 handle &&
                 meta &&
                 meta.mode === "oneshot"
               ) {
                 try {
-                  await runtime.close({
+                  await this.closeRuntimeHandle({
+                    sessionKey,
+                    runtime,
                     handle,
                     reason: "oneshot-complete",
+                    signal,
                   });
                 } catch (error) {
                   logVerbose(
-                    `acp-manager: ACP oneshot close failed for ${sessionKey}: ${String(error)}`,
+                    "acp-manager: ACP oneshot close failed for " +
+                      sessionKey +
+                      ": " +
+                      String(error),
                   );
-                } finally {
-                  this.clearCachedRuntimeState(sessionKey);
                 }
               }
             }
@@ -1061,8 +1140,7 @@ export class AcpSessionManager {
           }
         }
       },
-      input.signal,
-    );
+    });
   }
 
   private resolveTurnTimeoutMs(params: { cfg: OpenClawConfig; meta: SessionAcpMeta }): number {
@@ -1169,7 +1247,9 @@ export class AcpSessionManager {
     if (params.mode !== "oneshot") {
       return;
     }
-    const closePromise = params.activeTurn.runtime.close({
+    const closePromise = this.closeRuntimeHandle({
+      sessionKey: params.sessionKey,
+      runtime: params.activeTurn.runtime,
       handle: params.activeTurn.handle,
       reason: ACP_TURN_TIMEOUT_REASON,
     });
@@ -1179,18 +1259,8 @@ export class AcpSessionManager {
       promise: closePromise,
     });
     if (cancelFinished && closeFinished) {
-      this.clearCachedRuntimeStateIfHandleMatches({
-        sessionKey: params.sessionKey,
-        handle: params.activeTurn.handle,
-      });
       return;
     }
-    void Promise.allSettled([params.activeTurn.cancelPromise, closePromise]).then(() => {
-      this.clearCachedRuntimeStateIfHandleMatches({
-        sessionKey: params.sessionKey,
-        handle: params.activeTurn.handle,
-      });
-    });
   }
 
   private async awaitCleanupWithGrace(params: {
@@ -1254,6 +1324,7 @@ export class AcpSessionManager {
     cfg: OpenClawConfig;
     sessionKey: string;
     reason?: string;
+    signal?: AbortSignal;
   }): Promise<void> {
     const sessionKey = canonicalizeAcpSessionKey(params);
     if (!sessionKey) {
@@ -1268,6 +1339,7 @@ export class AcpSessionManager {
         activeTurn.cancelPromise = activeTurn.runtime.cancel({
           handle: activeTurn.handle,
           reason: params.reason,
+          ...(params.signal ? { signal: params.signal } : {}),
         });
       }
       await withAcpRuntimeErrorBoundary({
@@ -1278,47 +1350,54 @@ export class AcpSessionManager {
       return;
     }
 
-    await this.withSessionActor(sessionKey, async () => {
-      const resolution = this.resolveSession({
-        cfg: params.cfg,
-        sessionKey,
-      });
-      const resolvedMeta = requireReadySessionMeta(resolution);
-      const { runtime, handle } = await this.ensureRuntimeHandle({
-        cfg: params.cfg,
-        sessionKey,
-        meta: resolvedMeta,
-      });
-      try {
-        await withAcpRuntimeErrorBoundary({
-          run: async () =>
-            await runtime.cancel({
-              handle,
-              reason: params.reason,
-            }),
-          fallbackCode: "ACP_TURN_FAILED",
-          fallbackMessage: "ACP cancel failed before completion.",
-        });
-        await this.setSessionState({
+    await this.withSessionActor({
+      cfg: params.cfg,
+      sessionKey,
+      signal: params.signal,
+      op: async (signal) => {
+        const resolution = this.resolveSession({
           cfg: params.cfg,
           sessionKey,
-          state: "idle",
-          clearLastError: true,
         });
-      } catch (error) {
-        const acpError = toAcpRuntimeError({
-          error,
-          fallbackCode: "ACP_TURN_FAILED",
-          fallbackMessage: "ACP cancel failed before completion.",
-        });
-        await this.setSessionState({
+        const resolvedMeta = requireReadySessionMeta(resolution);
+        const { runtime, handle } = await this.ensureRuntimeHandle({
           cfg: params.cfg,
           sessionKey,
-          state: "error",
-          lastError: acpError.message,
+          meta: resolvedMeta,
+          signal,
         });
-        throw acpError;
-      }
+        try {
+          await withAcpRuntimeErrorBoundary({
+            run: async () =>
+              await runtime.cancel({
+                handle,
+                reason: params.reason,
+                signal,
+              }),
+            fallbackCode: "ACP_TURN_FAILED",
+            fallbackMessage: "ACP cancel failed before completion.",
+          });
+          await this.setSessionState({
+            cfg: params.cfg,
+            sessionKey,
+            state: "idle",
+            clearLastError: true,
+          });
+        } catch (error) {
+          const acpError = toAcpRuntimeError({
+            error,
+            fallbackCode: "ACP_TURN_FAILED",
+            fallbackMessage: "ACP cancel failed before completion.",
+          });
+          await this.setSessionState({
+            cfg: params.cfg,
+            sessionKey,
+            state: "error",
+            lastError: acpError.message,
+          });
+          throw acpError;
+        }
+      },
     });
   }
 
@@ -1331,134 +1410,144 @@ export class AcpSessionManager {
       throw new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "ACP session key is required.");
     }
     await this.evictIdleRuntimeHandles({ cfg: input.cfg });
-    return await this.withSessionActor(sessionKey, async () => {
-      const resolution = this.resolveSession({
-        cfg: input.cfg,
-        sessionKey,
-      });
-      const resolutionError = resolveAcpSessionResolutionError(resolution);
-      if (resolutionError) {
-        if (input.requireAcpSession ?? true) {
-          throw resolutionError;
-        }
-        return {
-          runtimeClosed: false,
-          metaCleared: false,
-        };
-      }
-      const meta = requireReadySessionMeta(resolution);
-      const currentIdentity = resolveSessionIdentityFromMeta(meta);
-      const shouldSkipRuntimeClose =
-        input.discardPersistentState &&
-        currentIdentity != null &&
-        !identityHasStableSessionId(currentIdentity);
-
-      let runtimeClosed = false;
-      let runtimeNotice: string | undefined;
-      if (shouldSkipRuntimeClose) {
-        if (input.discardPersistentState) {
-          const configuredBackend = (meta.backend || input.cfg.acp?.backend || "").trim();
-          try {
-            await this.deps
-              .getRuntimeBackend(configuredBackend || undefined)
-              ?.runtime.prepareFreshSession?.({
-                sessionKey,
-              });
-          } catch (error) {
-            logVerbose(
-              `acp close fast-reset: unable to prepare fresh session for ${sessionKey}: ${error instanceof Error ? error.message : String(error)}`,
-            );
+    return await this.withSessionActor({
+      cfg: input.cfg,
+      sessionKey,
+      signal: input.signal,
+      op: async (signal) => {
+        const resolution = this.resolveSession({
+          cfg: input.cfg,
+          sessionKey,
+        });
+        const resolutionError = resolveAcpSessionResolutionError(resolution);
+        if (resolutionError) {
+          if (input.requireAcpSession ?? true) {
+            throw resolutionError;
           }
+          return {
+            runtimeClosed: false,
+            metaCleared: false,
+          };
         }
-        this.clearCachedRuntimeState(sessionKey);
-      } else {
-        try {
-          const { runtime: ensuredRuntime, handle } = await this.ensureRuntimeHandle({
-            cfg: input.cfg,
-            sessionKey,
-            meta,
-          });
-          await withAcpRuntimeErrorBoundary({
-            run: async () =>
-              await ensuredRuntime.close({
-                handle,
-                reason: input.reason,
-                discardPersistentState: input.discardPersistentState,
-              }),
-            fallbackCode: "ACP_TURN_FAILED",
-            fallbackMessage: "ACP close failed before completion.",
-          });
-          runtimeClosed = true;
-          this.clearCachedRuntimeState(sessionKey);
-        } catch (error) {
-          const acpError = toAcpRuntimeError({
-            error,
-            fallbackCode: "ACP_TURN_FAILED",
-            fallbackMessage: "ACP close failed before completion.",
-          });
-          if (
-            input.allowBackendUnavailable &&
-            (acpError.code === "ACP_BACKEND_MISSING" ||
-              acpError.code === "ACP_BACKEND_UNAVAILABLE" ||
-              (input.discardPersistentState && acpError.code === "ACP_SESSION_INIT_FAILED") ||
-              (input.discardPersistentState &&
-                acpError.code === "ACP_BACKEND_UNSUPPORTED_CONTROL") ||
-              this.isRecoverableAcpxExitError(acpError.message))
-          ) {
-            if (input.discardPersistentState) {
-              const configuredBackend = (meta.backend || input.cfg.acp?.backend || "").trim();
-              try {
-                const runtimeBackend = this.deps.getRuntimeBackend(configuredBackend || undefined);
-                if (!runtimeBackend) {
-                  throw acpError;
-                }
-                await runtimeBackend.runtime.prepareFreshSession?.({
+        const meta = requireReadySessionMeta(resolution);
+        const currentIdentity = resolveSessionIdentityFromMeta(meta);
+        const shouldSkipRuntimeClose =
+          input.discardPersistentState &&
+          currentIdentity != null &&
+          !identityHasStableSessionId(currentIdentity);
+
+        let runtimeClosed = false;
+        let runtimeNotice: string | undefined;
+        if (shouldSkipRuntimeClose) {
+          if (input.discardPersistentState) {
+            const configuredBackend = (meta.backend || input.cfg.acp?.backend || "").trim();
+            try {
+              await this.deps
+                .getRuntimeBackend(configuredBackend || undefined)
+                ?.runtime.prepareFreshSession?.({
                   sessionKey,
                 });
-              } catch (recoveryError) {
-                logVerbose(
-                  `acp close recovery: unable to prepare fresh session for ${sessionKey}: ${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}`,
-                );
-              }
+            } catch (error) {
+              logVerbose(
+                `acp close fast-reset: unable to prepare fresh session for ${sessionKey}: ${error instanceof Error ? error.message : String(error)}`,
+              );
             }
-            // Treat unavailable backends as terminal for this cached handle so it
-            // cannot continue counting against maxConcurrentSessions.
-            this.clearCachedRuntimeState(sessionKey);
-            runtimeNotice = acpError.message;
-          } else {
-            throw acpError;
+          }
+          this.clearCachedRuntimeState(sessionKey);
+        } else {
+          try {
+            const { runtime: ensuredRuntime, handle } = await this.ensureRuntimeHandle({
+              cfg: input.cfg,
+              sessionKey,
+              meta,
+              signal,
+            });
+            await withAcpRuntimeErrorBoundary({
+              run: async () =>
+                await this.closeRuntimeHandle({
+                  sessionKey,
+                  runtime: ensuredRuntime,
+                  handle,
+                  reason: input.reason,
+                  discardPersistentState: input.discardPersistentState,
+                  signal,
+                }),
+              fallbackCode: "ACP_TURN_FAILED",
+              fallbackMessage: "ACP close failed before completion.",
+            });
+            runtimeClosed = true;
+          } catch (error) {
+            const acpError = toAcpRuntimeError({
+              error,
+              fallbackCode: "ACP_TURN_FAILED",
+              fallbackMessage: "ACP close failed before completion.",
+            });
+            if (
+              input.allowBackendUnavailable &&
+              (acpError.code === "ACP_BACKEND_MISSING" ||
+                acpError.code === "ACP_BACKEND_UNAVAILABLE" ||
+                (input.discardPersistentState && acpError.code === "ACP_SESSION_INIT_FAILED") ||
+                (input.discardPersistentState &&
+                  acpError.code === "ACP_BACKEND_UNSUPPORTED_CONTROL") ||
+                this.isRecoverableAcpxExitError(acpError.message))
+            ) {
+              if (input.discardPersistentState) {
+                const configuredBackend = (meta.backend || input.cfg.acp?.backend || "").trim();
+                try {
+                  const runtimeBackend = this.deps.getRuntimeBackend(
+                    configuredBackend || undefined,
+                  );
+                  if (!runtimeBackend) {
+                    throw acpError;
+                  }
+                  await runtimeBackend.runtime.prepareFreshSession?.({
+                    sessionKey,
+                  });
+                } catch (recoveryError) {
+                  logVerbose(
+                    `acp close recovery: unable to prepare fresh session for ${sessionKey}: ${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}`,
+                  );
+                }
+              }
+              // Treat unavailable backends as terminal for this cached handle so it
+              // cannot continue counting against maxConcurrentSessions.
+              this.clearCachedRuntimeState(sessionKey);
+              runtimeNotice = acpError.message;
+            } else {
+              throw acpError;
+            }
           }
         }
-      }
 
-      let metaCleared = false;
-      if (input.discardPersistentState && !input.clearMeta) {
-        await this.discardPersistedRuntimeState({
-          cfg: input.cfg,
-          sessionKey,
-        });
-      }
+        let metaCleared = false;
+        if (input.discardPersistentState && !input.clearMeta) {
+          await this.discardPersistedRuntimeState({
+            cfg: input.cfg,
+            sessionKey,
+          });
+        }
 
-      if (input.clearMeta) {
-        await this.writeSessionMeta({
-          cfg: input.cfg,
-          sessionKey,
-          mutate: (_current, entry) => {
-            if (!entry) {
+        if (input.clearMeta) {
+          await this.writeSessionMeta({
+            cfg: input.cfg,
+            sessionKey,
+            mutate: (_current, entry) => {
+              if (!entry) {
+                return null;
+              }
               return null;
-            }
-            return null;
-          },
-          failOnError: true,
-        });
-        metaCleared = true;
-      }
+            },
+            failOnError: true,
+          });
+          metaCleared = true;
+        }
 
-      return {
-        runtimeClosed,
-        runtimeNotice,
-        metaCleared,
-      };
+        return {
+          runtimeClosed,
+          runtimeNotice,
+          metaCleared,
+        };
+      },
     });
   }
 
@@ -1466,6 +1555,7 @@ export class AcpSessionManager {
     cfg: OpenClawConfig;
     sessionKey: string;
     meta: SessionAcpMeta;
+    signal?: AbortSignal;
   }): Promise<{ runtime: AcpRuntime; handle: AcpRuntimeHandle; meta: SessionAcpMeta }> {
     const agent =
       normalizeText(params.meta.agent) || resolveAcpAgentFromSessionKey(params.sessionKey, "main");
@@ -1498,6 +1588,7 @@ export class AcpSessionManager {
           sessionKey: params.sessionKey,
           runtime: cached.runtime,
           handle: cached.handle,
+          signal: params.signal,
         }))
       ) {
         return {
@@ -1509,6 +1600,7 @@ export class AcpSessionManager {
       await this.closeCachedRuntimeState({
         sessionKey: params.sessionKey,
         reason: "runtime-handle-replaced",
+        signal: params.signal,
       });
     }
 
@@ -1539,6 +1631,7 @@ export class AcpSessionManager {
             ...(model ? { model } : {}),
             ...(thinking ? { thinking } : {}),
             cwd,
+            ...(params.signal ? { signal: params.signal } : {}),
           }),
         fallbackCode: "ACP_SESSION_INIT_FAILED",
         fallbackMessage: "Could not initialize ACP session runtime.",
@@ -1661,6 +1754,7 @@ export class AcpSessionManager {
     sessionKey: string;
     runtime: AcpRuntime;
     handle: AcpRuntimeHandle;
+    signal?: AbortSignal;
   }): Promise<boolean> {
     if (!params.runtime.getStatus) {
       return true;
@@ -1668,6 +1762,7 @@ export class AcpSessionManager {
     try {
       const status = await params.runtime.getStatus({
         handle: params.handle,
+        ...(params.signal ? { signal: params.signal } : {}),
       });
       if (this.isRuntimeStatusUnavailable(status)) {
         this.clearCachedRuntimeState(params.sessionKey);
@@ -1954,32 +2049,50 @@ export class AcpSessionManager {
     }
 
     for (const candidate of candidates) {
-      await this.actorQueue.run(candidate.actorKey, async () => {
-        if (this.activeTurnBySession.has(candidate.actorKey)) {
-          return;
-        }
-        const lastTouchedAt = this.runtimeCache.getLastTouchedAt(candidate.actorKey);
-        if (lastTouchedAt == null || now - lastTouchedAt < idleTtlMs) {
-          return;
-        }
-        const cached = this.runtimeCache.peek(candidate.actorKey);
-        if (!cached) {
-          return;
-        }
-        this.runtimeCache.clear(candidate.actorKey);
-        this.evictedRuntimeCount += 1;
-        this.lastEvictedAt = Date.now();
-        try {
-          await cached.runtime.close({
-            handle: cached.handle,
-            reason: "idle-evicted",
-          });
-        } catch (error) {
+      try {
+        await this.actorQueue.run(
+          candidate.actorKey,
+          async (queueContext) => {
+            if (this.activeTurnBySession.has(candidate.actorKey)) {
+              return;
+            }
+            const lastTouchedAt = this.runtimeCache.getLastTouchedAt(candidate.actorKey);
+            if (lastTouchedAt == null || now - lastTouchedAt < idleTtlMs) {
+              return;
+            }
+            const cached = this.runtimeCache.peek(candidate.actorKey);
+            if (!cached) {
+              return;
+            }
+            try {
+              await this.closeRuntimeHandle({
+                sessionKey: cached.handle.sessionKey,
+                runtime: cached.runtime,
+                handle: cached.handle,
+                reason: "idle-evicted",
+                signal: queueContext.signal,
+              });
+              this.evictedRuntimeCount += 1;
+              this.lastEvictedAt = Date.now();
+            } catch (error) {
+              logVerbose(
+                `acp-manager: idle eviction close failed for ${candidate.state.handle.sessionKey}: ${String(error)}`,
+              );
+            }
+          },
+          {
+            timeoutMs: resolveSessionLaneTaskTimeoutMs(params.cfg),
+          },
+        );
+      } catch (error) {
+        if (error instanceof SessionActorQueueTimeoutError) {
           logVerbose(
-            `acp-manager: idle eviction close failed for ${candidate.state.handle.sessionKey}: ${String(error)}`,
+            `acp-manager: idle runtime eviction timed out for ${candidate.actorKey} after ${error.timeoutMs}ms`,
           );
+          continue;
         }
-      });
+        throw error;
+      }
     }
   }
 
@@ -1987,6 +2100,7 @@ export class AcpSessionManager {
     runtime: AcpRuntime;
     handle: AcpRuntimeHandle;
     includeStatusConfigOptionKeys?: boolean;
+    signal?: AbortSignal;
   }): Promise<AcpRuntimeCapabilities> {
     return await resolveManagerRuntimeCapabilities(params);
   }
@@ -2052,6 +2166,7 @@ export class AcpSessionManager {
     meta: SessionAcpMeta;
     runtimeStatus?: AcpRuntimeStatus;
     failOnStatusError: boolean;
+    signal?: AbortSignal;
   }): Promise<{
     handle: AcpRuntimeHandle;
     meta: SessionAcpMeta;
@@ -2078,6 +2193,9 @@ export class AcpSessionManager {
     ) => SessionAcpMeta | null | undefined;
     failOnError?: boolean;
   }): Promise<SessionEntry | null> {
+    if (this.isStaleSessionActorOperation(params.sessionKey)) {
+      return null;
+    }
     try {
       return await this.deps.upsertSessionMeta({
         cfg: params.cfg,
@@ -2095,61 +2213,183 @@ export class AcpSessionManager {
     }
   }
 
-  private async withSessionActor<T>(
-    sessionKey: string,
-    op: () => Promise<T>,
-    signal?: AbortSignal,
-  ): Promise<T> {
-    const actorKey = normalizeActorKey(sessionKey);
-    this.throwIfAborted(signal);
+  private async withSessionActor<T>(params: {
+    cfg: OpenClawConfig;
+    sessionKey: string;
+    op: (signal: AbortSignal) => Promise<T>;
+    signal?: AbortSignal;
+    timeoutCode?: AcpRuntimeError["code"];
+  }): Promise<T> {
+    const actorKey = normalizeActorKey(params.sessionKey);
+    this.throwIfAborted(params.signal);
 
     let actorStarted = false;
-    const queued = this.actorQueue.run(actorKey, async () => {
-      actorStarted = true;
-      this.throwIfAborted(signal);
-      return await op();
-    });
-    if (!signal) {
-      return await queued;
+    let activeFence: SessionActorOperationFence | null = null;
+    const queued = this.actorQueue.run(
+      actorKey,
+      async (taskContext) => {
+        const operationSignal = this.createCombinedAbortSignal([taskContext.signal, params.signal]);
+        const fence: SessionActorOperationFence = {
+          actorKey,
+          stale: false,
+          signal: operationSignal.signal,
+        };
+        activeFence = fence;
+        try {
+          return await this.sessionActorOperationScope.run(fence, async () => {
+            actorStarted = true;
+            this.throwIfAborted(operationSignal.signal);
+            return await params.op(operationSignal.signal);
+          });
+        } finally {
+          operationSignal.cleanup();
+          if (activeFence === fence) {
+            activeFence = null;
+          }
+        }
+      },
+      {
+        timeoutMs: resolveSessionLaneTaskTimeoutMs(params.cfg),
+        onTimeout: () => {
+          if (activeFence) {
+            activeFence.stale = true;
+          }
+          this.cancelActiveTurnAfterLaneTimeout(actorKey);
+        },
+      },
+    );
+
+    try {
+      if (!params.signal) {
+        return await queued;
+      }
+
+      const signal = params.signal;
+      return await new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          signal.removeEventListener("abort", onAbort);
+        };
+        const settleValue = (value: T) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve(value);
+        };
+        const settleError = (error: unknown) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          cleanup();
+          reject(error);
+        };
+        const onAbort = () => {
+          if (actorStarted) {
+            return;
+          }
+          try {
+            this.throwIfAborted(signal);
+          } catch (error) {
+            settleError(error);
+          }
+        };
+
+        signal.addEventListener("abort", onAbort, { once: true });
+        queued.then(settleValue, settleError);
+        if (signal.aborted) {
+          onAbort();
+        }
+      });
+    } catch (error) {
+      if (error instanceof SessionActorQueueTimeoutError) {
+        logVerbose(
+          `acp-manager: session lane task timed out after ${error.timeoutMs}ms for ${error.actorKey}`,
+        );
+        throw new AcpRuntimeError(
+          params.timeoutCode ?? "ACP_TURN_FAILED",
+          "ACP session operation timed out. Please retry.",
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  }
+
+  private isStaleActorOperation(actorKey: string): boolean {
+    const fence = this.sessionActorOperationScope.getStore();
+    return fence?.actorKey === actorKey && fence.stale;
+  }
+
+  private createCombinedAbortSignal(signals: readonly (AbortSignal | undefined)[]): {
+    signal: AbortSignal;
+    cleanup: () => void;
+  } {
+    const activeSignals = signals.filter((signal): signal is AbortSignal => !!signal);
+    if (activeSignals.length === 0) {
+      return {
+        signal: new AbortController().signal,
+        cleanup: () => {},
+      };
+    }
+    if (activeSignals.length === 1) {
+      return {
+        signal: activeSignals[0],
+        cleanup: () => {},
+      };
     }
 
-    return await new Promise<T>((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        signal.removeEventListener("abort", onAbort);
-      };
-      const settleValue = (value: T) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        resolve(value);
-      };
-      const settleError = (error: unknown) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        reject(error);
-      };
-      const onAbort = () => {
-        if (actorStarted) {
-          return;
-        }
-        try {
-          this.throwIfAborted(signal);
-        } catch (error) {
-          settleError(error);
-        }
-      };
-
-      signal.addEventListener("abort", onAbort, { once: true });
-      queued.then(settleValue, settleError);
+    const controller = new AbortController();
+    const onAbort = () => {
+      controller.abort();
+    };
+    for (const signal of activeSignals) {
       if (signal.aborted) {
-        onAbort();
+        controller.abort();
+        break;
       }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    return {
+      signal: controller.signal,
+      cleanup: () => {
+        for (const signal of activeSignals) {
+          signal.removeEventListener("abort", onAbort);
+        }
+      },
+    };
+  }
+
+  private isStaleSessionActorOperation(sessionKey: string): boolean {
+    return this.isStaleActorOperation(normalizeActorKey(sessionKey));
+  }
+
+  private cancelActiveTurnAfterLaneTimeout(actorKey: string): void {
+    const activeTurn = this.activeTurnBySession.get(actorKey);
+    if (!activeTurn) {
+      return;
+    }
+    activeTurn.abortController.abort();
+    if (activeTurn.cancelPromise) {
+      return;
+    }
+    try {
+      activeTurn.cancelPromise = activeTurn.runtime.cancel({
+        handle: activeTurn.handle,
+        reason: ACP_SESSION_LANE_TIMEOUT_REASON,
+      });
+    } catch (error) {
+      logVerbose(
+        `acp-manager: lane-timeout cancel failed for ${activeTurn.handle.sessionKey}: ${String(error)}`,
+      );
+      return;
+    }
+    void activeTurn.cancelPromise.catch((error) => {
+      logVerbose(
+        `acp-manager: lane-timeout cancel failed for ${activeTurn.handle.sessionKey}: ${String(error)}`,
+      );
     });
   }
 
@@ -2161,48 +2401,119 @@ export class AcpSessionManager {
   }
 
   private getCachedRuntimeState(sessionKey: string): CachedRuntimeState | null {
+    if (this.isStaleSessionActorOperation(sessionKey)) {
+      return null;
+    }
     return this.runtimeCache.get(normalizeActorKey(sessionKey));
   }
 
   private setCachedRuntimeState(sessionKey: string, state: CachedRuntimeState): void {
+    if (this.isStaleSessionActorOperation(sessionKey)) {
+      return;
+    }
     this.runtimeCache.set(normalizeActorKey(sessionKey), state);
   }
 
   private clearCachedRuntimeState(sessionKey: string): void {
+    if (this.isStaleSessionActorOperation(sessionKey)) {
+      return;
+    }
     this.runtimeCache.clear(normalizeActorKey(sessionKey));
   }
 
   private async closeCachedRuntimeState(params: {
     sessionKey: string;
     reason: string;
+    signal?: AbortSignal;
   }): Promise<void> {
     const cached = this.getCachedRuntimeState(params.sessionKey);
     if (!cached) {
       return;
     }
     try {
-      await cached.runtime.close({
+      await this.closeRuntimeHandle({
+        sessionKey: params.sessionKey,
+        runtime: cached.runtime,
         handle: cached.handle,
         reason: params.reason,
+        signal: params.signal,
       });
     } catch (error) {
       logVerbose(
         `acp-manager: cached runtime close failed for ${params.sessionKey}: ${String(error)}`,
       );
-    } finally {
-      this.clearCachedRuntimeState(params.sessionKey);
+    }
+  }
+
+  private markCachedRuntimeStateClosingIfHandleMatches(params: {
+    sessionKey: string;
+    handle: AcpRuntimeHandle;
+  }): ClosingRuntimeCacheEntry | null {
+    if (this.isStaleSessionActorOperation(params.sessionKey)) {
+      return null;
+    }
+    const actorKey = normalizeActorKey(params.sessionKey);
+    const cached = this.runtimeCache.peek(actorKey);
+    if (!cached || !this.runtimeHandlesMatch(cached.handle, params.handle)) {
+      return null;
+    }
+    return this.runtimeCache.markClosing(actorKey);
+  }
+
+  private async closeRuntimeHandle(params: {
+    sessionKey: string;
+    runtime: AcpRuntime;
+    handle: AcpRuntimeHandle;
+    reason: string;
+    discardPersistentState?: boolean;
+    signal?: AbortSignal;
+  }): Promise<void> {
+    if (this.isStaleSessionActorOperation(params.sessionKey)) {
+      return;
+    }
+    const closing = this.markCachedRuntimeStateClosingIfHandleMatches({
+      sessionKey: params.sessionKey,
+      handle: params.handle,
+    });
+    try {
+      await params.runtime.close({
+        handle: params.handle,
+        reason: params.reason,
+        ...(params.discardPersistentState !== undefined
+          ? { discardPersistentState: params.discardPersistentState }
+          : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+      if (!this.runtimeCache.clearClosing(closing)) {
+        this.clearCachedRuntimeStateIfHandleMatches({
+          sessionKey: params.sessionKey,
+          handle: params.handle,
+        });
+      }
+    } catch (error) {
+      if (this.isStaleSessionActorOperation(params.sessionKey)) {
+        this.runtimeCache.clearClosing(closing);
+      } else {
+        this.runtimeCache.restoreClosing(closing);
+      }
+      throw error;
     }
   }
 
   private clearCachedRuntimeStateIfHandleMatches(params: {
     sessionKey: string;
     handle: AcpRuntimeHandle;
-  }): void {
-    const cached = this.getCachedRuntimeState(params.sessionKey);
-    if (!cached || !this.runtimeHandlesMatch(cached.handle, params.handle)) {
-      return;
+  }): boolean {
+    if (this.isStaleSessionActorOperation(params.sessionKey)) {
+      return false;
     }
-    this.clearCachedRuntimeState(params.sessionKey);
+    const actorKey = normalizeActorKey(params.sessionKey);
+    const cached = this.runtimeCache.peek(actorKey);
+    if (!cached || !this.runtimeHandlesMatch(cached.handle, params.handle)) {
+      return false;
+    }
+    this.runtimeCache.clear(actorKey);
+    return true;
   }
 
   private runtimeHandlesMatch(a: AcpRuntimeHandle, b: AcpRuntimeHandle): boolean {
