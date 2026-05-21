@@ -134,7 +134,7 @@ describe("appendAssistantMessageToSessionTranscript", () => {
     );
 
     expect(result.ok).toBe(true);
-    expect(events).toEqual(["lock"]);
+    expect(events).toEqual(["lock", "lock"]);
   });
 
   it("appends to legacy lowercase Signal group session entries", async () => {
