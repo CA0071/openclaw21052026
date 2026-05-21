@@ -162,7 +162,156 @@ type TelegramTextLinkEntity = {
   offset: number;
   length: number;
   url?: string;
+  language?: string;
 };
+
+type TelegramMarkdownInsertion = {
+  text: string;
+  length: number;
+  priority: number;
+  index: number;
+};
+
+const TELEGRAM_ENTITY_MARKDOWN_PRIORITY: Record<string, number> = {
+  bold: 10,
+  italic: 20,
+  underline: 30,
+  strikethrough: 40,
+  spoiler: 50,
+  text_link: 60,
+  code: 70,
+  pre: 80,
+};
+
+function longestBacktickRun(text: string): number {
+  let longest = 0;
+  let current = 0;
+  for (const char of text) {
+    if (char === "`") {
+      current += 1;
+      longest = Math.max(longest, current);
+    } else {
+      current = 0;
+    }
+  }
+  return longest;
+}
+
+function markdownInlineCodeDelimiters(content: string): [string, string] {
+  const delimiter = "`".repeat(longestBacktickRun(content) + 1);
+  if (content.startsWith(" ") || content.endsWith(" ")) {
+    return [`${delimiter} `, ` ${delimiter}`];
+  }
+  return [delimiter, delimiter];
+}
+
+function markdownPreAffixes(entity: TelegramTextLinkEntity, content: string): [string, string] {
+  const language = entity.language?.replace(/[\s`]+/g, "").trim();
+  const fence = "`".repeat(Math.max(3, longestBacktickRun(content) + 1));
+  const opener = language ? `${fence}${language}\n` : `${fence}\n`;
+  const closer = content.endsWith("\n") ? fence : `\n${fence}`;
+  return [opener, closer];
+}
+
+function markdownAffixesForTelegramEntity(
+  entity: TelegramTextLinkEntity,
+  content: string,
+): [string, string] | null {
+  switch (entity.type) {
+    case "bold":
+      return ["**", "**"];
+    case "italic":
+      return ["_", "_"];
+    case "underline":
+      return ["__", "__"];
+    case "strikethrough":
+      return ["~~", "~~"];
+    case "spoiler":
+      return ["||", "||"];
+    case "code":
+      return markdownInlineCodeDelimiters(content);
+    case "pre":
+      return markdownPreAffixes(entity, content);
+    case "text_link":
+      return entity.url ? ["[", `](${entity.url})`] : null;
+    default:
+      return null;
+  }
+}
+
+export function renderTelegramTextEntities(
+  text: string,
+  entities?: TelegramTextLinkEntity[] | null,
+): string {
+  if (!text || !entities?.length) {
+    return text;
+  }
+
+  const starts = new Map<number, TelegramMarkdownInsertion[]>();
+  const ends = new Map<number, TelegramMarkdownInsertion[]>();
+  entities.forEach((entity, index) => {
+    if (
+      !Number.isInteger(entity.offset) ||
+      !Number.isInteger(entity.length) ||
+      entity.offset < 0 ||
+      entity.length <= 0 ||
+      entity.offset + entity.length > text.length
+    ) {
+      return;
+    }
+    const content = text.slice(entity.offset, entity.offset + entity.length);
+    const affixes = markdownAffixesForTelegramEntity(entity, content);
+    if (!affixes) {
+      return;
+    }
+    const priority = TELEGRAM_ENTITY_MARKDOWN_PRIORITY[entity.type] ?? 100;
+    const start: TelegramMarkdownInsertion = {
+      text: affixes[0],
+      length: entity.length,
+      priority,
+      index,
+    };
+    const end: TelegramMarkdownInsertion = {
+      text: affixes[1],
+      length: entity.length,
+      priority,
+      index,
+    };
+    starts.set(entity.offset, [...(starts.get(entity.offset) ?? []), start]);
+    ends.set(entity.offset + entity.length, [
+      ...(ends.get(entity.offset + entity.length) ?? []),
+      end,
+    ]);
+  });
+
+  if (starts.size === 0 && ends.size === 0) {
+    return text;
+  }
+
+  let result = "";
+  for (let offset = 0; offset <= text.length; offset += 1) {
+    const closing = ends.get(offset);
+    if (closing) {
+      closing
+        .toSorted((a, b) => a.length - b.length || b.priority - a.priority || b.index - a.index)
+        .forEach((insertion) => {
+          result += insertion.text;
+        });
+    }
+    const opening = starts.get(offset);
+    if (opening) {
+      opening
+        .toSorted((a, b) => b.length - a.length || a.priority - b.priority || a.index - b.index)
+        .forEach((insertion) => {
+          result += insertion.text;
+        });
+    }
+    if (offset < text.length) {
+      result += text[offset];
+    }
+  }
+  return result;
+}
 
 export function expandTextLinks(text: string, entities?: TelegramTextLinkEntity[] | null): string {
   if (!text || !entities?.length) {

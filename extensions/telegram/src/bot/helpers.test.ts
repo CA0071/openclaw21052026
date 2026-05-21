@@ -10,6 +10,7 @@ import {
   hasBotMention,
   isBinaryContent,
   normalizeForwardedContext,
+  renderTelegramTextEntities,
   resolveTelegramDirectPeerId,
   resolveTelegramForumFlag,
   resolveTelegramForumThreadId,
@@ -849,5 +850,57 @@ describe("expandTextLinks", () => {
     const text = " Hello world";
     const entities = [{ type: "text_link", offset: 1, length: 5, url: "https://example.com" }];
     expect(expandTextLinks(text, entities)).toBe(" [Hello](https://example.com) world");
+  });
+});
+
+describe("renderTelegramTextEntities", () => {
+  it("renders Telegram formatting entities as markdown", () => {
+    const text = "bold italic code strike underline spoiler";
+    const entities = [
+      { type: "bold", offset: 0, length: 4 },
+      { type: "italic", offset: 5, length: 6 },
+      { type: "code", offset: 12, length: 4 },
+      { type: "strikethrough", offset: 17, length: 6 },
+      { type: "underline", offset: 24, length: 9 },
+      { type: "spoiler", offset: 34, length: 7 },
+    ];
+
+    expect(renderTelegramTextEntities(text, entities)).toBe(
+      "**bold** _italic_ `code` ~~strike~~ __underline__ ||spoiler||",
+    );
+  });
+
+  it("renders pre entities with language fences", () => {
+    const text = "const value = 1;";
+    const entities = [{ type: "pre", offset: 0, length: text.length, language: "ts" }];
+
+    expect(renderTelegramTextEntities(text, entities)).toBe("```ts\nconst value = 1;\n```");
+  });
+
+  it("uses a pre fence that cannot close inside content", () => {
+    const text = "before\n```\ninside";
+    const entities = [{ type: "pre", offset: 0, length: text.length, language: "md" }];
+
+    expect(renderTelegramTextEntities(text, entities)).toBe("````md\nbefore\n```\ninside\n````");
+  });
+
+  it("renders links and formatting from original offsets", () => {
+    const text = "Read docs now";
+    const entities = [
+      { type: "bold", offset: 5, length: 4 },
+      { type: "text_link", offset: 5, length: 4, url: "https://docs.example" },
+      { type: "italic", offset: 10, length: 3 },
+    ];
+
+    expect(renderTelegramTextEntities(text, entities)).toBe(
+      "Read **[docs](https://docs.example)** _now_",
+    );
+  });
+
+  it("uses UTF-16 Telegram offsets", () => {
+    const text = "Hi 😀 bold";
+    const entities = [{ type: "bold", offset: 6, length: 4 }];
+
+    expect(renderTelegramTextEntities(text, entities)).toBe("Hi 😀 **bold**");
   });
 });
