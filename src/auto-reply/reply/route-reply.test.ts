@@ -206,7 +206,7 @@ describe("routeReply", () => {
       ]),
     );
     mocks.deliverOutboundPayloads.mockReset();
-    mocks.deliverOutboundPayloads.mockResolvedValue([]);
+    mocks.deliverOutboundPayloads.mockResolvedValue([{ channel: "slack", messageId: "mock" }]);
   });
 
   afterEach(() => {
@@ -253,6 +253,50 @@ describe("routeReply", () => {
       to: "channel:C123",
     });
     expect(lastDeliveryPayload().text).toBe(`${SILENT_REPLY_TOKEN} -- (why am I here?)`);
+  });
+
+  it("reports a visible reply with no outbound result as failed", async () => {
+    mocks.deliverOutboundPayloads.mockResolvedValueOnce([]);
+
+    const res = await routeReply({
+      payload: { text: "hi" },
+      channel: "telegram",
+      to: "telegram:123",
+      cfg: {} as never,
+    });
+
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("no visible delivery result");
+    expectLastDeliveryFields({
+      channel: "telegram",
+      to: "telegram:123",
+    });
+  });
+
+  it("preserves explicit hook-cancelled delivery suppression", async () => {
+    mocks.deliverOutboundPayloads.mockImplementationOnce(async (params) => {
+      params.onPayloadDeliveryOutcome?.({
+        index: 0,
+        status: "suppressed",
+        reason: "cancelled_by_message_sending_hook",
+        hookEffect: { cancelReason: "review hold" },
+      });
+      return [];
+    });
+
+    const res = await routeReply({
+      payload: { text: "hi" },
+      channel: "telegram",
+      to: "telegram:123",
+      cfg: {} as never,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
+    expectLastDeliveryFields({
+      channel: "telegram",
+      to: "telegram:123",
+    });
   });
 
   it("passes policySessionKey through to outbound delivery targets", async () => {

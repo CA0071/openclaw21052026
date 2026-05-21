@@ -238,6 +238,15 @@ export async function routeReply(params: RouteReplyParams): Promise<RouteReplyRe
     if (send.status === "failed" || send.status === "partial_failed") {
       throw send.error;
     }
+    if (
+      send.status === "suppressed" &&
+      (send.reason === "no_visible_result" || send.reason === "adapter_returned_no_identity")
+    ) {
+      return {
+        ok: false,
+        error: `Failed to route reply to ${channel}: no visible delivery result (${send.reason})`,
+      };
+    }
     const results = send.status === "sent" ? send.results : [];
 
     const last = results.at(-1);
