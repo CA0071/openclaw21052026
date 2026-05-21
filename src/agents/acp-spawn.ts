@@ -72,6 +72,11 @@ import {
 } from "./acp-spawn-parent-stream.js";
 import { listAgentIds, resolveAgentConfig, resolveDefaultAgentId } from "./agent-scope.js";
 import {
+  resolveAgentExecutionPlacement,
+  type AgentExecutionPlacement,
+  type AgentExecutionPlacementRequest,
+} from "./execution-backends.js";
+import {
   findAcpUnsupportedInheritedToolAllow,
   findAcpUnsupportedInheritedToolDeny,
   formatAcpInheritedToolAllowError,
@@ -116,6 +121,7 @@ export type SpawnAcpParams = {
   thread?: boolean;
   sandbox?: SpawnAcpSandboxMode;
   streamTo?: SpawnAcpStreamTarget;
+  execution?: AgentExecutionPlacementRequest;
 };
 
 export type SpawnAcpContext = {
@@ -159,6 +165,7 @@ type SpawnAcpResultFields = {
   inlineDelivery?: boolean;
   streamLogPath?: string;
   note?: string;
+  execution?: AgentExecutionPlacement;
 };
 
 type SpawnAcpAcceptedResult = SpawnAcpResultFields & {
@@ -1217,6 +1224,18 @@ export async function spawnAcpDirect(
       error: formatAcpInheritedToolAllowError(acpUnsupportedInheritedAllow),
     });
   }
+  const executionResult = resolveAgentExecutionPlacement({
+    cfg,
+    request: params.execution,
+  });
+  if (!executionResult.ok) {
+    return createAcpSpawnFailure({
+      status: "error",
+      errorCode: "runtime_policy",
+      error: executionResult.error,
+    });
+  }
+  const execution = executionResult.execution;
 
   const spawnMode = resolveSpawnMode({
     requestedMode: params.mode,
@@ -1526,6 +1545,7 @@ export async function spawnAcpDirect(
       mode: spawnMode,
       ...(streamLogPath ? { streamLogPath } : {}),
       note: spawnMode === "session" ? ACP_SPAWN_SESSION_ACCEPTED_NOTE : ACP_SPAWN_ACCEPTED_NOTE,
+      execution,
     };
   }
 
@@ -1559,5 +1579,6 @@ export async function spawnAcpDirect(
     mode: spawnMode,
     ...(deliveryPlan.useInlineDelivery ? { inlineDelivery: true } : {}),
     note: spawnMode === "session" ? ACP_SPAWN_SESSION_ACCEPTED_NOTE : ACP_SPAWN_ACCEPTED_NOTE,
+    execution,
   };
 }
