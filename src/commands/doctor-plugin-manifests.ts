@@ -18,11 +18,29 @@ const LEGACY_MANIFEST_CONTRACT_KEYS = [
   "tools",
 ] as const;
 
-type LegacyManifestContractMigration = {
+export type LegacyManifestContractMigration = {
   manifestPath: string;
   pluginId: string;
   nextRaw: Record<string, unknown>;
   changeLines: string[];
+};
+
+export type LegacyPluginManifestContractRepairResult = {
+  status?: "repaired" | "skipped" | "failed";
+  changes: string[];
+  warnings: string[];
+  diffs: {
+    kind: "file";
+    path: string;
+    before?: string;
+    after?: string;
+  }[];
+  effects: {
+    kind: "file";
+    action: string;
+    target: string;
+    dryRunSafe: boolean;
+  }[];
 };
 
 const JsonRecordSchema = z.record(z.string(), z.unknown());
@@ -33,6 +51,10 @@ function readManifestJson(manifestPath: string): Record<string, unknown> | null 
   } catch {
     return null;
   }
+}
+
+function renderManifestJson(raw: Record<string, unknown>): string {
+  return `${JSON.stringify(raw, null, 2)}\n`;
 }
 
 function manifestSeenKey(manifestPath: string): string {
@@ -150,6 +172,83 @@ export function collectLegacyPluginManifestContractMigrations(params?: {
   return migrations.toSorted((left, right) => left.manifestPath.localeCompare(right.manifestPath));
 }
 
+export async function repairLegacyPluginManifestContracts(params: {
+  config?: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+  manifestRoots?: string[];
+  workspaceDir?: string;
+  runtime: RuntimeEnv;
+  migrations?: readonly LegacyManifestContractMigration[];
+  dryRun?: boolean;
+  diff?: boolean;
+}): Promise<LegacyPluginManifestContractRepairResult> {
+  const migrations =
+    params.migrations ??
+    collectLegacyPluginManifestContractMigrations({
+      ...(params.config ? { config: params.config } : {}),
+      ...(params.env ? { env: params.env } : {}),
+      ...(params.manifestRoots ? { manifestRoots: params.manifestRoots } : {}),
+      ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
+    });
+  if (migrations.length === 0) {
+    return { status: "skipped", changes: [], warnings: [], diffs: [], effects: [] };
+  }
+
+  const changes: string[] = [];
+  const warnings: string[] = [];
+  const diffs: LegacyPluginManifestContractRepairResult["diffs"] = [];
+  const effects: LegacyPluginManifestContractRepairResult["effects"] = [];
+
+  for (const migration of migrations) {
+    const after = renderManifestJson(migration.nextRaw);
+    if (params.diff === true) {
+      let before: string | undefined;
+      try {
+        before = fs.readFileSync(migration.manifestPath, "utf-8");
+      } catch {
+        before = undefined;
+      }
+      diffs.push({
+        kind: "file",
+        path: migration.manifestPath,
+        ...(before !== undefined ? { before } : {}),
+        after,
+      });
+    }
+    const effect: LegacyPluginManifestContractRepairResult["effects"][number] = {
+      kind: "file",
+      action:
+        params.dryRun === true
+          ? "would-rewrite-legacy-plugin-manifest-contracts"
+          : "rewrite-legacy-plugin-manifest-contracts",
+      target: migration.manifestPath,
+      dryRunSafe: params.dryRun === true,
+    };
+    if (params.dryRun === true) {
+      effects.push(effect);
+      changes.push(...migration.changeLines);
+      continue;
+    }
+    try {
+      fs.writeFileSync(migration.manifestPath, after, "utf-8");
+      effects.push(effect);
+      changes.push(...migration.changeLines);
+    } catch (error) {
+      const warning = `Failed to rewrite legacy plugin manifest at ${migration.manifestPath}: ${String(error)}`;
+      warnings.push(warning);
+      params.runtime.error(warning);
+    }
+  }
+
+  return {
+    status: warnings.length === migrations.length ? "failed" : "repaired",
+    changes,
+    warnings,
+    diffs,
+    effects,
+  };
+}
+
 export async function maybeRepairLegacyPluginManifestContracts(params: {
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -188,23 +287,16 @@ export async function maybeRepairLegacyPluginManifestContracts(params: {
     return;
   }
 
-  const applied: string[] = [];
-  for (const migration of migrations) {
-    try {
-      fs.writeFileSync(
-        migration.manifestPath,
-        `${JSON.stringify(migration.nextRaw, null, 2)}\n`,
-        "utf-8",
-      );
-      applied.push(...migration.changeLines);
-    } catch (error) {
-      params.runtime.error(
-        `Failed to rewrite legacy plugin manifest at ${migration.manifestPath}: ${String(error)}`,
-      );
-    }
-  }
+  const repaired = await repairLegacyPluginManifestContracts({
+    runtime: params.runtime,
+    migrations,
+    ...(params.config ? { config: params.config } : {}),
+    ...(params.env ? { env: params.env } : {}),
+    ...(params.manifestRoots ? { manifestRoots: params.manifestRoots } : {}),
+    ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
+  });
 
-  if (applied.length > 0) {
-    emitNote(applied.join("\n"), "Doctor changes");
+  if (repaired.changes.length > 0) {
+    emitNote(repaired.changes.join("\n"), "Doctor changes");
   }
 }
