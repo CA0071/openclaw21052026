@@ -1288,6 +1288,52 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
+  it("uses the active vision model when agents.defaults.imageModel is unset", async () => {
+    await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
+      await withTempAgentDir(async (agentDir) => {
+        vi.stubEnv("OPENAI_API_KEY", "openai-test");
+        const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
+          text: `ok ${params.provider}/${params.model}`,
+          model: params.model,
+        }));
+        installImageUnderstandingProviderStubs({
+          id: "openai",
+          capabilities: ["image"],
+          describeImage,
+        });
+        const cfg: OpenClawConfig = {
+          agents: {
+            defaults: {
+              model: { primary: "openai/gpt-5.5" },
+            },
+          },
+        };
+
+        const tool = createRequiredImageTool({
+          config: cfg,
+          agentDir,
+          workspaceDir,
+          activeModel: {
+            provider: "openai",
+            model: "gpt-5.5",
+            supportsImages: true,
+          },
+          modelHasVision: true,
+        });
+        const result = await tool.execute("t1", {
+          prompt: "Describe the attachment image.",
+          image: imagePath,
+        });
+        const request = firstImageRequest(describeImage);
+        expect(request.provider).toBe("openai");
+        expect(request.model).toBe("gpt-5.5");
+        expectToolText(result, "ok openai/gpt-5.5");
+
+        expect(describeImage).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
   it("sends moonshot image requests with user+image payloads only", async () => {
     await withTempAgentDir(async (agentDir) => {
       vi.stubEnv("MOONSHOT_API_KEY", "moonshot-test");

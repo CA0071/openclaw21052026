@@ -140,6 +140,12 @@ export const testing = {
   },
 } as const;
 
+type ActiveImageToolModel = {
+  provider?: string;
+  model?: string;
+  supportsImages?: boolean;
+};
+
 function resolveImageToolMaxTokens(modelMaxTokens: number | undefined, requestedMaxTokens = 4096) {
   if (
     typeof modelMaxTokens !== "number" ||
@@ -149,6 +155,28 @@ function resolveImageToolMaxTokens(modelMaxTokens: number | undefined, requested
     return requestedMaxTokens;
   }
   return Math.min(requestedMaxTokens, modelMaxTokens);
+}
+
+function resolveActiveImageModelRef(activeModel: ActiveImageToolModel | undefined): string | null {
+  if (activeModel?.supportsImages !== true) {
+    return null;
+  }
+  const provider = activeModel.provider?.trim();
+  const model = activeModel.model?.trim();
+  if (!provider || !model) {
+    return null;
+  }
+  const slash = model.indexOf("/");
+  const ref =
+    slash > 0 &&
+    normalizeMediaProviderId(model.slice(0, slash)) === normalizeMediaProviderId(provider)
+      ? model
+      : `${provider}/${model}`;
+  return (
+    resolveConfiguredImageModelRefs({
+      imageModelConfig: { primary: ref },
+    }).primary ?? null
+  );
 }
 
 /**
@@ -164,6 +192,7 @@ export function resolveImageModelConfigForTool(params: {
   agentDir: string;
   workspaceDir?: string;
   authStore?: AuthProfileStore;
+  activeModel?: ActiveImageToolModel;
 }): ImageModelConfig | null {
   // Note: We intentionally do NOT gate based on primarySupportsImages here.
   // Even when the primary model supports images, we keep the tool available
@@ -176,6 +205,8 @@ export function resolveImageModelConfigForTool(params: {
       imageModelConfig: explicit,
     });
   }
+
+  const activeVisionCandidate = resolveActiveImageModelRef(params.activeModel);
 
   const primary = resolveDefaultModelRef(params.cfg);
 
@@ -241,7 +272,12 @@ export function resolveImageModelConfigForTool(params: {
     explicit,
     agentDir: params.agentDir,
     authStore: params.authStore,
-    candidates: [...primaryAliasCandidates, ...primaryCandidates, ...remainingAutoCandidates],
+    candidates: [
+      activeVisionCandidate,
+      ...primaryAliasCandidates,
+      ...primaryCandidates,
+      ...remainingAutoCandidates,
+    ],
   });
 }
 
@@ -465,6 +501,8 @@ export function createImageTool(options?: {
    * tool. The concrete image model is still resolved before execution.
    */
   deferAutoModelResolution?: boolean;
+  /** Active reply model for this run. Used when it already supports image input. */
+  activeModel?: ActiveImageToolModel;
 }): AnyAgentTool | null {
   const agentDir = options?.agentDir?.trim();
   const explicit = coerceImageModelConfig(options?.config);
@@ -488,6 +526,7 @@ export function createImageTool(options?: {
         agentDir,
         workspaceDir: options?.workspaceDir,
         authStore: options?.authProfileStore,
+        activeModel: options?.activeModel,
       })
     : explicitImageModelConfig;
   if (!resolvedImageModelConfig && !options?.deferAutoModelResolution) {
@@ -712,6 +751,7 @@ export function createImageTool(options?: {
           agentDir,
           workspaceDir: options?.workspaceDir,
           authStore: options?.authProfileStore,
+          activeModel: options?.activeModel,
         });
       if (!imageModelConfig) {
         throw new Error(

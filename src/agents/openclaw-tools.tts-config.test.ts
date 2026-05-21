@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => {
   return {
     stubTool,
     createCronToolOptions: vi.fn(),
+    createImageTool: vi.fn(() => stubTool("image")),
     textToSpeech: vi.fn(async () => ({
       success: true,
       audioPath: "/tmp/openclaw/tts-config-test.opus",
@@ -54,7 +55,7 @@ vi.mock("./tools/image-generate-tool.js", () => ({
 }));
 
 vi.mock("./tools/image-tool.js", () => ({
-  createImageTool: () => mocks.stubTool("image"),
+  createImageTool: (...args: unknown[]) => mocks.createImageTool(...args),
 }));
 
 vi.mock("./tools/message-tool.js", () => ({
@@ -134,6 +135,7 @@ function getTextToSpeechParams() {
 describe("createOpenClawTools TTS config wiring", () => {
   beforeEach(() => {
     mocks.createCronToolOptions.mockClear();
+    mocks.createImageTool.mockClear();
     mocks.textToSpeech.mockClear();
   });
 
@@ -263,6 +265,35 @@ describe("createOpenClawTools TTS config wiring", () => {
     } finally {
       testing.setDepsForTest();
     }
+  });
+});
+
+describe("createOpenClawTools image tool wiring", () => {
+  it("passes the active vision model to the image tool when imageModel is unset", async () => {
+    await createOpenClawTools({
+      agentDir: "/tmp/agent",
+      config: {
+        agents: {
+          defaults: {
+            model: { primary: "openai/gpt-5.5" },
+          },
+        },
+      },
+      modelProvider: "openai",
+      modelId: "gpt-5.5",
+      modelHasVision: true,
+    });
+
+    expect(mocks.createImageTool).toHaveBeenCalledTimes(1);
+    expect(mocks.createImageTool).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activeModel: {
+          provider: "openai",
+          model: "gpt-5.5",
+          supportsImages: true,
+        },
+      }),
+    );
   });
 });
 
