@@ -217,6 +217,14 @@ export function createOpenClawTools(
         sandbox,
         fsPolicy: options?.fsPolicy,
         modelHasVision: options?.modelHasVision,
+        activeModel:
+          options?.modelProvider && options?.modelId
+            ? {
+                provider: options.modelProvider,
+                model: options.modelId,
+                supportsImages: options.modelHasVision === true,
+              }
+            : undefined,
         deferAutoModelResolution: true,
       })
     : null;
