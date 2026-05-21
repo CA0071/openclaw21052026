@@ -21,6 +21,7 @@ export type ResolvedTtsConfig = {
   modelOverrides: ResolvedTtsModelOverrides;
   providerConfigs: Record<string, SpeechProviderConfig>;
   prefsPath?: string;
+  skipEmojiSymbols?: boolean;
   maxTextLength: number;
   timeoutMs: number;
   rawConfig?: TtsConfig;
