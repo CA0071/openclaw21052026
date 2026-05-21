@@ -149,7 +149,10 @@ import {
   readCodexAppServerBinding,
   type CodexAppServerThreadBinding,
 } from "./session-binding.js";
-import { readCodexMirroredSessionHistoryMessages } from "./session-history.js";
+import {
+  readCodexMirroredSessionHistory,
+  type CodexMirroredSessionHistoryReadResult,
+} from "./session-history.js";
 import { clearSharedCodexAppServerClientIfCurrent } from "./shared-client.js";
 import {
   areCodexDynamicToolFingerprintsCompatible,
@@ -958,7 +961,21 @@ export async function runCodexAppServerAttempt(
     },
   });
   const hadSessionFile = await pathExists(activeSessionFile);
-  let historyMessages = (await readMirroredSessionHistoryMessages(activeSessionFile)) ?? [];
+  let historyReadResult = await readMirroredSessionHistory(activeSessionFile);
+  let historyMessages = historyReadResult?.messages ?? [];
+  if (historyReadResult?.sanitizedRuntimeContextUserMessages && startupBinding?.threadId) {
+    embeddedAgentLog.info(
+      "codex app-server mirrored history contained stale OpenClaw runtime context; starting a new native thread",
+      {
+        sessionId: params.sessionId,
+        sessionKey: sandboxSessionKey,
+        threadId: startupBinding.threadId,
+        sanitizedUserMessages: historyReadResult.sanitizedRuntimeContextUserMessages,
+      },
+    );
+    await clearCodexAppServerBinding(params.sessionFile);
+    startupBinding = undefined;
+  }
   const hookContextWindowFields = {
     ...(params.contextWindowInfo?.tokens
       ? { contextTokenBudget: params.contextWindowInfo.tokens }
@@ -1007,8 +1024,8 @@ export async function runCodexAppServerAttempt(
       config: params.config,
       warn: (message) => embeddedAgentLog.warn(message),
     });
-    historyMessages =
-      (await readMirroredSessionHistoryMessages(activeSessionFile)) ?? historyMessages;
+    historyReadResult = await readMirroredSessionHistory(activeSessionFile);
+    historyMessages = historyReadResult?.messages ?? historyMessages;
   }
   const workspaceBootstrapContext = await buildCodexWorkspaceBootstrapContext({
     params,
@@ -1140,11 +1157,9 @@ export async function runCodexAppServerAttempt(
       ctx: hookContext,
     });
   let promptBuild = await buildPromptFromCurrentInputs();
-  const decorateCodexTurnPromptText = (prompt: string) =>
-    prependCodexOpenClawPromptContext(prompt, openClawPromptContext);
-  let codexTurnPromptText = decorateCodexTurnPromptText(promptBuild.prompt);
+  let codexTurnPromptText = promptBuild.prompt;
   const refreshCodexTurnPromptText = () => {
-    codexTurnPromptText = decorateCodexTurnPromptText(promptBuild.prompt);
+    codexTurnPromptText = promptBuild.prompt;
   };
   const systemPromptReport = buildCodexSystemPromptReport({
     attempt: params,
@@ -2325,8 +2340,8 @@ export async function runCodexAppServerAttempt(
     }
   };
   const rebuildPromptAfterContextEngineCompaction = async () => {
-    historyMessages =
-      (await readMirroredSessionHistoryMessages(activeSessionFile)) ?? historyMessages;
+    historyReadResult = await readMirroredSessionHistory(activeSessionFile);
+    historyMessages = historyReadResult?.messages ?? historyMessages;
     resetCodexPromptInputs();
     try {
       await applyActiveContextEngineProjection(undefined);
@@ -2366,6 +2381,7 @@ export async function runCodexAppServerAttempt(
           cwd: effectiveWorkspace,
           appServer: pluginAppServer,
           promptText: codexTurnPromptText,
+          currentTurnReferenceContext: openClawPromptContext,
           sandboxPolicy: codexSandboxPolicy,
           heartbeatCollaborationInstructions:
             workspaceBootstrapContext.heartbeatCollaborationInstructions,
@@ -2707,7 +2723,7 @@ export async function runCodexAppServerAttempt(
     if (activeContextEngine) {
       const activeContextEnginePluginId = resolveContextEngineOwnerPluginId(activeContextEngine);
       const finalMessages =
-        (await readMirroredSessionHistoryMessages(activeSessionFile)) ??
+        (await readMirroredSessionHistory(activeSessionFile))?.messages ??
         historyMessages.concat(result.messagesSnapshot);
       await finalizeHarnessContextEngineTurn({
         contextEngine: activeContextEngine,
@@ -4271,16 +4287,16 @@ function readBoolean(record: JsonObject, key: string): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
 
-async function readMirroredSessionHistoryMessages(
+async function readMirroredSessionHistory(
   sessionFile: string,
-): Promise<AgentMessage[] | undefined> {
-  const messages = await readCodexMirroredSessionHistoryMessages(sessionFile);
-  if (!messages) {
+): Promise<CodexMirroredSessionHistoryReadResult | undefined> {
+  const result = await readCodexMirroredSessionHistory(sessionFile);
+  if (!result) {
     embeddedAgentLog.warn("failed to read mirrored session history for codex harness hooks", {
       sessionFile,
     });
   }
-  return messages;
+  return result;
 }
 
 async function buildCodexWorkspaceBootstrapContext(params: {
@@ -4554,16 +4570,6 @@ function shouldInjectCodexOpenClawPromptContext(params: EmbeddedRunAttemptParams
   return !(
     params.bootstrapContextMode === "lightweight" && params.bootstrapContextRunKind === "cron"
   );
-}
-
-function prependCodexOpenClawPromptContext(prompt: string, context: string | undefined): string {
-  if (!context?.trim()) {
-    return prompt;
-  }
-  const promptSection = prompt.startsWith("OpenClaw assembled context for this turn:")
-    ? prompt
-    : ["Current user request:", prompt].join("\n");
-  return [context.trim(), "", promptSection].join("\n");
 }
 
 function renderCodexWorkspaceBootstrapPromptContext(

@@ -1451,7 +1451,7 @@ describe("runCodexAppServerAttempt", () => {
     expect(instructions).not.toContain("PI main command guidance.");
   });
 
-  it("keeps OpenClaw skills out of Codex developer instructions", async () => {
+  it("keeps OpenClaw skills out of stable Codex developer instructions", async () => {
     const llmInput = vi.fn();
     initializeGlobalHookRunner(
       createMockPluginRegistry([{ hookName: "llm_input", handler: llmInput }]),
@@ -1480,11 +1480,20 @@ describe("runCodexAppServerAttempt", () => {
     const turnStart = harness.requests.find((request) => request.method === "turn/start");
     const turnStartParams = turnStart?.params as {
       input?: Array<{ text?: string }>;
+      collaborationMode?: {
+        settings?: {
+          developer_instructions?: string | null;
+          reference_context?: { text?: string };
+        };
+      };
     };
     const inputText = turnStartParams.input?.[0]?.text ?? "";
-    expect(inputText).toContain("## OpenClaw Skills");
-    expect(inputText).toContain("<available_skills>");
-    expect(inputText).toContain("Current user request:\nhello");
+    const referenceContext =
+      turnStartParams.collaborationMode?.settings?.reference_context?.text ?? "";
+    expect(inputText).toBe("hello");
+    expect(turnStartParams.collaborationMode?.settings?.developer_instructions).toBeNull();
+    expect(referenceContext).toContain("## OpenClaw Skills");
+    expect(referenceContext).toContain("<available_skills>");
     const [llmInputPayload] = mockCall(llmInput, "llm_input") as [{ prompt?: string }, unknown];
     expect(llmInputPayload.prompt).toBe(inputText);
     const trajectoryEvents = (
@@ -4724,7 +4733,48 @@ describe("runCodexAppServerAttempt", () => {
     expect(inputText).toContain("make the default webpage openclaw");
   });
 
-  it("passes stable workspace files as Codex developer instructions and keeps MEMORY.md as turn context", async () => {
+  it("starts a fresh Codex thread and sanitizes mirrored history with stale OpenClaw runtime context", async () => {
+    const sessionFile = path.join(tempDir, "session.jsonl");
+    const workspaceDir = path.join(tempDir, "workspace");
+    const sessionManager = SessionManager.open(sessionFile);
+    sessionManager.appendMessage(
+      userMessage(
+        [
+          "OpenClaw runtime context for this turn:",
+          "Treat this as supporting context.",
+          "",
+          "Current user request:",
+          "prior real request",
+        ].join("\n"),
+        Date.now(),
+      ),
+    );
+    sessionManager.appendMessage(assistantMessage("prior answer", Date.now() + 1));
+    await writeExistingBinding(sessionFile, workspaceDir);
+    const harness = createStartedThreadHarness();
+    const params = createParams(sessionFile, workspaceDir);
+    params.prompt = "new request";
+
+    const run = runCodexAppServerAttempt(params);
+    await harness.waitForMethod("turn/start");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+
+    expect(harness.requests.some((request) => request.method === "thread/resume")).toBe(false);
+    expect(harness.requests.some((request) => request.method === "thread/start")).toBe(true);
+
+    const turnStart = harness.requests.find((request) => request.method === "turn/start");
+    const inputText =
+      (turnStart?.params as { input?: Array<{ text?: string }> } | undefined)?.input?.[0]?.text ??
+      "";
+    expect(inputText).toContain("prior real request");
+    expect(inputText).toContain("new request");
+    expect(inputText).not.toContain("OpenClaw runtime context for this turn:");
+    expect(inputText).not.toContain("Treat this as supporting context.");
+  });
+
+  it("passes stable workspace files as Codex developer instructions and keeps MEMORY.md as turn-scoped reference context", async () => {
     const sessionFile = path.join(tempDir, "session.jsonl");
     const workspaceDir = path.join(tempDir, "workspace");
     const agentsGuidance = "Follow AGENTS guidance.";
@@ -4774,20 +4824,34 @@ describe("runCodexAppServerAttempt", () => {
     const turnStart = harness.requests.find((request) => request.method === "turn/start");
     const turnStartParams = turnStart?.params as {
       input?: Array<{ text?: string }>;
+      collaborationMode?: {
+        settings?: {
+          developer_instructions?: string | null;
+          reference_context?: { instruction?: string; text?: string };
+        };
+      };
     };
     const inputText = turnStartParams.input?.[0]?.text ?? "";
-    expect(inputText).toContain("OpenClaw runtime context for this turn:");
+    const turnScopedInstructions =
+      turnStartParams.collaborationMode?.settings?.developer_instructions ?? "";
+    const referenceContext = turnStartParams.collaborationMode?.settings?.reference_context;
+    const referenceText = referenceContext?.text ?? "";
+    expect(inputText).toBe("hello");
+    expect(inputText).not.toContain("OpenClaw runtime context for this turn:");
+    expect(turnScopedInstructions).toBe("");
+    expect(referenceContext?.instruction).toContain("supporting user/workspace reference only");
+    expect(referenceText).toContain("OpenClaw runtime context for this turn:");
+    expect(referenceText).toContain("supporting project/user reference");
     expect(inputText).not.toContain("does not override Codex system/developer instructions");
     expect(inputText).not.toContain("not developer policy");
-    expect(inputText).not.toContain(soulGuidance);
-    expect(inputText).not.toContain(identityGuidance);
-    expect(inputText).not.toContain(toolGuidance);
-    expect(inputText).not.toContain(userProfile);
-    expect(inputText).not.toContain(heartbeatChecklist);
-    expect(inputText).toContain(memorySummary);
-    expect(inputText).toContain("Codex loads AGENTS.md natively");
-    expect(inputText).not.toContain(agentsGuidance);
-    expect(inputText).toContain("Current user request:\nhello");
+    expect(referenceText).not.toContain(soulGuidance);
+    expect(referenceText).not.toContain(identityGuidance);
+    expect(referenceText).not.toContain(toolGuidance);
+    expect(referenceText).not.toContain(userProfile);
+    expect(referenceText).not.toContain(heartbeatChecklist);
+    expect(referenceText).toContain(memorySummary);
+    expect(referenceText).toContain("Codex loads AGENTS.md natively");
+    expect(referenceText).not.toContain(agentsGuidance);
 
     const fileStats = new Map(
       result.systemPromptReport?.injectedWorkspaceFiles.map((file) => [file.name, file]) ?? [],

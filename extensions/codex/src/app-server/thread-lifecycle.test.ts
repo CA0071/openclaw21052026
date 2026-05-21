@@ -322,6 +322,27 @@ describe("Codex app-server turn input image sanitizing", () => {
       },
     ]);
   });
+
+  it("passes current-turn OpenClaw context through collaboration instructions instead of user input", () => {
+    const request = buildTurnStartParams(createAttemptParams({ provider: "openai" }), {
+      threadId: "thread-1",
+      cwd: "/repo",
+      appServer: createAppServerOptions() as never,
+      promptText: "user request only",
+      currentTurnReferenceContext:
+        "OpenClaw runtime context for this turn:\n## OpenClaw Workspace Context\nmemory note",
+    });
+
+    expect(request.input).toEqual([{ type: "text", text: "user request only", text_elements: [] }]);
+    expect(request.collaborationMode?.settings.developer_instructions).toBeNull();
+    const referenceContext = request.collaborationMode?.settings.reference_context;
+    expect(referenceContext).toMatchObject({
+      kind: "openclaw_current_turn_reference",
+      authority: "reference",
+    });
+    expect(referenceContext?.text).toContain("OpenClaw runtime context for this turn:");
+    expect(referenceContext?.text).toContain("memory note");
+  });
 });
 
 describe("Codex app-server model provider selection", () => {
