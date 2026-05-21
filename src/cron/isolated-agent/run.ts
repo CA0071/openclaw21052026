@@ -75,6 +75,7 @@ import {
   setSessionRuntimeModel,
 } from "./run.runtime.js";
 import type { RunCronAgentTurnResult } from "./run.types.js";
+import { cleanupCronRunSessionAfterRun } from "./session-cleanup.js";
 import { resolveCronAgentSessionKey } from "./session-key.js";
 import { resolveCronSession } from "./session.js";
 import { resolveCronSkillsSnapshot } from "./skills-snapshot.js";
@@ -1194,6 +1195,13 @@ export async function runCronIsolatedAgentTurn(params: {
         isCronLaneTimeout ? "cron-setup" : "agent-run",
         isCronLaneTimeout ? error : err,
       ),
+    });
+  } finally {
+    await cleanupCronRunSessionAfterRun({
+      job: params.job,
+      agentSessionKey: prepared.context.agentSessionKey,
+      sessionId: prepared.context.currentRunSessionId(),
+      reason: "cron-delete-after-run-finally",
     });
   }
 }
